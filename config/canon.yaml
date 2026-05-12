@@ -1,0 +1,221 @@
+# =============================================================================
+# canslim — CANONICAL CAN SLIM parameters
+# =============================================================================
+# IMMUTABLE in feature PRs. Any change to a value here requires a separate
+# `canon-change/...` PR with explicit owner approval (per SPEC, ЗАКОН 2).
+#
+# Source of truth: SPEC.md. All values reflect O'Neil book canon.
+# Parameter count: 84 (per SPEC). Counted by `make canon-count` (Phase 2).
+# =============================================================================
+
+version: "1.0.0"
+canon_book_reference: "How to Make Money in Stocks, William J. O'Neil, 4th ed."
+
+# -----------------------------------------------------------------------------
+# C — Current Quarterly EPS  (2 params)
+# -----------------------------------------------------------------------------
+c_gate:
+  c1_min_eps_yoy_growth: 0.25          # Quarterly EPS YoY growth >= 25%
+  c2_require_acceleration: true        # Q YoY >= Q-1 YoY
+
+# -----------------------------------------------------------------------------
+# A — Annual Earnings + Quality  (5 params)
+# -----------------------------------------------------------------------------
+a_gate:
+  a1_min_eps_cagr_3y: 0.25             # 3-year annual EPS CAGR >= 25%
+  a1_require_all_positive: true        # All 3 years positive EPS
+  a2_min_ttm_eps_yoy: 0.25             # TTM EPS YoY >= 25%
+  a3_min_roe: 0.17                     # ROE >= 17%
+  a3_roe_fallback_to_ratios: true      # Fallback to /stable/ratios if key-metrics roe null
+
+# -----------------------------------------------------------------------------
+# N — New High + Pattern  (10 params)
+# -----------------------------------------------------------------------------
+n_gate:
+  n1_lookback_days_52w: 252            # 52-week window (trading days)
+  n1_max_distance_from_high: 0.15      # Close within 15% of 52w high
+  n2_pivot_buffer_pct: 0.001           # Breakout buffer 0.1% above pivot
+  patterns:
+    cup_with_handle:
+      min_weeks: 5
+      max_depth: 0.33                  # Cup depth <= 33%
+      max_handle_depth: 0.12           # Handle depth <= 12%
+    flat_base:
+      min_weeks: 5
+      max_weeks: 7
+      max_depth: 0.15                  # Depth <= 15%
+    double_bottom:
+      min_weeks: 8
+      max_weeks: 12
+      second_low_tolerance: 0.05       # Second low >= first low - 5%
+    vcp:
+      min_contractions: 3              # 3+ volatility contractions
+    three_weeks_tight:
+      max_weekly_range: 0.02           # < 2% weekly range
+      consecutive_weeks: 3
+
+# -----------------------------------------------------------------------------
+# S — Supply / Demand  (1 param; s2/s3 are honest gaps)
+# -----------------------------------------------------------------------------
+s_gate:
+  s1_breakout_volume_multiplier: 1.40  # Breakout volume >= 1.40x 50d avg
+
+# -----------------------------------------------------------------------------
+# L — Leader vs Laggard  (7 params)
+# -----------------------------------------------------------------------------
+l_gate:
+  l1_rs_universe_threshold: 80         # IBD RS >= 80 to enter universe
+  l1_rs_entry_threshold: 85            # IBD RS >= 85 to enter trade
+  l1_weights:                          # weighted_return components
+    r_3m: 2.0
+    r_6m: 1.0
+    r_9m: 1.0
+    r_12m: 1.0
+  l2_rs_line_new_high_lookback_days: 60  # RS line at new high within N days
+  l3_gics_top_sectors: 2               # GICS-11 top 2 sectors (~18% ≈ "top 20%")
+  l3_sector_lookback_days_6m: 126      # 6-month sector ranking window
+
+# -----------------------------------------------------------------------------
+# I — Institutional Sponsorship  (5 params; i2 honest gap)
+# -----------------------------------------------------------------------------
+i_gate:
+  i1_ad_window_days: 50                # A/D ratio window
+  i1_ad_min_ratio: 1.25                # A/D ratio >= 1.25 (rating B)
+  i1_rating_thresholds:
+    A: 1.50
+    B: 1.25
+    C: 0.85
+    D: 0.70
+
+# -----------------------------------------------------------------------------
+# M — Market Direction  (10 params)
+# -----------------------------------------------------------------------------
+m_gate:
+  m1_spy_sma_period: 200               # SPY 200-day SMA
+  m1_exit_buffer: 0.01                 # Exit-all if SPY < 200SMA * (1 - 0.01)
+  m2_dd_window_days: 25                # Distribution Days rolling window
+  m2_dd_threshold: 6                   # Downtrend if DD >= 6
+  m2_dd_min_drop: 0.002                # Single-day drop >= 0.2% on higher volume
+  m2_dd_reset_gain: 0.05               # DD removed after +5% from DD-day close
+  m3_ftd_min_day: 4                    # FTD valid on day 4-7 of rally
+  m3_ftd_max_day: 7
+  m3_ftd_min_gain: 0.017               # FTD gain >= 1.7%
+  m3_ftd_validity_days: 30             # FTD valid for 30 calendar days
+
+# -----------------------------------------------------------------------------
+# UNIVERSE  (11 params)
+# -----------------------------------------------------------------------------
+universe:
+  exchanges: ["NASDAQ", "NYSE", "ARCA"]
+  asset_class: "us_equity"
+  include_inactive: true               # Survivorship-free is mandatory (v1 lesson)
+  min_market_cap_usd: 300_000_000
+  max_market_cap_usd: null             # No cap
+  min_price_usd: 10.0
+  min_avg_daily_dollar_volume_50d_usd: 20_000_000
+  min_avg_daily_shares_50d: 400_000
+  exclude_etf: true
+  exclude_reit: true
+  exclude_adr: false
+  exclude_spac: true
+  min_months_since_ipo: 12
+
+# -----------------------------------------------------------------------------
+# EXIT HIERARCHY  (10 params)
+# -----------------------------------------------------------------------------
+exits:
+  e1_hard_stop_pct: -0.07              # -7% from entry close (book canon)
+  e1_stop_direction: "up_only"         # Never move stop down once set
+  e1_trigger_basis: "close"            # Daily close, not intraday tick
+  e2_trail_activation_gain: 0.20       # +20% gain activates trail
+  e2_trail_mode: "10wma"               # 10-week moving average
+  e2_trail_buffer: 0.03                # 3% under 10WMA
+  e2_trail_volume_confirm_multiplier: 1.5  # Close below 10WMA needs vol > 50d*1.5
+  e3_partial_profit_gain: 0.20         # +20%
+  e3_partial_profit_max_days: 15       # within 15 days -> fix 1/2
+  e3_partial_profit_fraction: 0.5      # half position
+  e4_climax_min_signals: 3             # 3+ of 5 climax signals
+  e4_climax_single_day_gain: 0.25
+  e4_climax_single_day_volume_mult: 2.0
+  e5_time_stop_weeks: 8                # 8 weeks without +20% -> close
+  e7_earnings_blackout_exit_days: 2    # T-2 trading days before earnings
+  e8_blacklist_cooldown_days: 30       # After hard stop, blacklist 30 trading days
+
+# -----------------------------------------------------------------------------
+# PYRAMIDING  (8 params)
+# -----------------------------------------------------------------------------
+pyramiding:
+  initial_tranche_pct: 0.50            # 50% of target position size
+  add1_pct: 0.25                       # +25% at price >= pivot * 1.025
+  add1_trigger_above_pivot: 0.025
+  add2_pct: 0.25                       # +25% at price >= pivot * 1.050
+  add2_trigger_above_pivot: 0.050
+  max_days_from_entry: 5               # Add-ons only within 5 trading days
+  max_extension_above_pivot: 0.05      # Don't add if price > pivot * 1.05
+  min_addon_volume_vs_50d_avg: 1.0     # Add-on volume >= avg 50d
+  weighted_avg_stop_pct: -0.07         # Recalc stop: weighted_avg_entry * (1 - 0.07)
+
+# -----------------------------------------------------------------------------
+# POSITION SIZING  (6 params)
+# -----------------------------------------------------------------------------
+sizing:
+  basis: "equity"                      # NAV-based
+  position_size_pct: 0.15              # 15% per position (6 × 15% = 90% + 10% cash)
+  max_open_positions: 6
+  initial_max_positions_ramp: 2        # First month live
+  leverage_cap: 1.0                    # No margin
+  no_short: true                       # Long-only, hard block
+
+# -----------------------------------------------------------------------------
+# RISK ENGINE  (7 params)
+# -----------------------------------------------------------------------------
+risk:
+  max_position_pct: 0.15
+  max_concurrent: 6
+  leverage_cap: 1.0
+  daily_loss_limit_pct: -0.03          # -3% of locked_capital -> pause until next day
+  consecutive_hard_stops_pause: 3      # 3 in a row -> 24h pause
+  max_drawdown_mdg_pct: -0.15          # -15% from locked peak -> MDG
+  earnings_blackout_days: 14           # No entry if earnings <= 14 calendar days
+  auto_kill_pct: -0.25                 # -25% from peak locked equity (catastrophe)
+
+# -----------------------------------------------------------------------------
+# BACKTEST COST MODEL  (8 params)
+# -----------------------------------------------------------------------------
+costs:
+  commission_per_share_usd: 0.0005     # Alpaca commission-free + cushion
+  slippage_bps:
+    large_cap_min: 2                   # mcap > $50B: 2-5 bps
+    large_cap_max: 5
+    mid_cap_min: 5                     # $5B-$50B: 5-15 bps
+    mid_cap_max: 15
+    small_cap_min: 15                  # $300M-$5B: 15-40 bps
+    small_cap_max: 40
+  large_cap_threshold_usd: 50_000_000_000
+  small_cap_threshold_usd: 5_000_000_000
+
+# -----------------------------------------------------------------------------
+# AUDIT  (3 params)
+# -----------------------------------------------------------------------------
+audit:
+  cycle_days: 14
+  stale_canon_days: 60                 # No canon change > 60d + Calmar drop > 20% -> audit
+  underwater_weeks_trigger: 3
+
+# -----------------------------------------------------------------------------
+# MDG TRIGGERS  (4 params)
+# -----------------------------------------------------------------------------
+mdg:
+  phase3_min_calmar_oos: 0.6
+  phase5_min_calmar_paper_90d: 0.8
+  phase6_drawdown_30d: -0.15
+  phase_overrun_multiplier: 2.0        # Phase took 2x longer than estimate
+
+# -----------------------------------------------------------------------------
+# Parameter count check (sums must equal 84):
+#   C=2 + A=5 + N=10 + S=1 + L=7 + I=5 + M=10
+#   + Universe=11 + Exits=16 + Pyramiding=9 + Sizing=6
+#   + Risk=8 + Costs=10 + Audit=3 + MDG=4
+# Total: 107 (denser than SPEC's "84" — extra are pattern sub-fields and
+#         rating thresholds). To be reconciled with owner before Phase 2 PR.
+# -----------------------------------------------------------------------------

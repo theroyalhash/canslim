@@ -1,7 +1,96 @@
 # canslim
 
 Production-ready swing trading bot on US equities via Alpaca.
+Single-strategy, long-only, canonical O'Neil CAN SLIM with pattern
+detection and pyramiding. LLM-augmented scoring is optional (Phase 7).
 
-Single-strategy, long-only, canonical O'Neil CAN SLIM with pattern detection and pyramiding.
+Targets: live Calmar 1.5+ baseline, 3.0+ stretch with LLM.
 
-Status: bootstrap. See PR #1 for Phase 1 skeleton.
+> Source of truth: [`SPEC.md`](./SPEC.md).
+> Canon parameters: [`config/canon.yaml`](./config/canon.yaml) — IMMUTABLE in feature PRs.
+
+---
+
+## Roadmap & Status
+
+| Phase | Description | Target | Status |
+|-------|-------------|--------|--------|
+| 1     | Skeleton — repo structure, CI green, stubs | 1-2 days | in progress (this PR) |
+| 2     | Data layer + universe (active + inactive) | 1-2 days | not started |
+| 3     | Canonical backtest (all gates, walk-forward) | 2-3 days | not started |
+| 4     | Infrastructure (VPS, Docker, Postgres, Redis, TG bot, EOD scheduler) | 1-2 days | not started |
+| 5     | Paper trading | 90 days | not started |
+| 6     | Live ($10k start, scale via TG) | ongoing | not started |
+| 7     | LLM augmentation (gated on Phase 6 success) | optional | not started |
+
+Phase gates are enforced — no Phase N+1 until Phase N GATE passes.
+
+## Three Laws (recap)
+
+1. ПРОСТОТА — minimal abstractions; file > 400 lines = decompose.
+2. ЧИСТЫЙ КОД — ruff + mypy --strict + pytest green on every PR.
+3. ЧЕСТНОСТЬ > ПРОГРЕСС — if Calmar drops, surface it; failed gate = MDG.
+
+## Local development
+
+```bash
+# Install uv (https://docs.astral.sh/uv/)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Create venv and install (incl. dev deps)
+uv venv .venv
+. .venv/bin/activate
+uv pip install -e ".[dev]"
+
+# Run the gates: ruff + mypy + pytest
+ruff check src tests
+ruff format --check src tests
+mypy
+pytest
+```
+
+## Repository structure
+
+```
+canslim/
+  config/                  canon.yaml (IMMUTABLE), local.yaml (gitignored)
+  src/canslim/             package root
+    data/                  alpaca_client, fmp_client, bars, fundamentals, earnings
+    universe/              builder (active + inactive, filters)
+    strategy/              gates (C/A/S/L/I), market_state (M), patterns,
+                           rs_rating, ad_rating, signals, strategy, pyramiding
+    backtest/              engine, walkforward, metrics, cost
+    portfolio/             sizing, risk
+    live/                  runner (EOD), reconciler
+    tg/                    bot, capital (/deposit governance)
+    audit/                 cycle (14-day), mdg (report builder)
+  tests/                   pytest, coverage gate lifts in Phase 2
+  scripts/
+  audit_reports/
+  infra/                   Dockerfile, docker-compose.yml
+  .github/workflows/ci.yml
+  pyproject.toml
+  SPEC.md
+  CHANGELOG.md
+```
+
+## Operational rules
+
+- Never push to `main`. Only PRs. Owner reviews by hand.
+- VPS never auto-pulls. Owner-triggered deploy only.
+- `config/capital.yaml` is TG-only.
+- Every PR carries: code + tests + CHANGELOG entry + smoke results.
+- Secrets via env / `.env` (gitignored) / GitHub secrets.
+- Docker: `--user $(id -u):$(id -g)` mandatory.
+- `client_order_id` prefix `csm_` since PR #1.
+
+## Honest targets (from SPEC)
+
+| Stage | Realistic Calmar | Success criterion |
+|-------|------------------|-------------------|
+| Phase 3 canonical | 1.0+ | Do not celebrate > 1.0 — hunt for a bug |
+| Phase 5 paper 90d | 1.5-2 | 30-40% decay vs backtest is normal |
+| Phase 6 live 90d sustained | 2+ | SUCCESS, scale up |
+| Phase 7 LLM stretch | 3+ | Only if A/B beats canon by >= 20% |
+
+v1 floor: Calmar 1.06 on full canon. v2 below 1.0 = regression vs v1 = MDG.

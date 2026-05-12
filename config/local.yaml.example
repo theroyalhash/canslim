@@ -1,0 +1,45 @@
+# =============================================================================
+# local.yaml — environment-specific overrides (NOT committed)
+# =============================================================================
+# Copy this file to `local.yaml` and fill in real values. `local.yaml` is
+# gitignored. Never commit secrets.
+# =============================================================================
+
+env: "dev"   # dev | paper | live
+
+alpaca:
+  base_url: "https://paper-api.alpaca.markets"   # paper for Phase 1-5
+  data_base_url: "https://data.alpaca.markets/v2"
+  # api_key + secret come from env vars ALPACA_API_KEY / ALPACA_SECRET_KEY,
+  # never from this file.
+
+fmp:
+  base_url: "https://financialmodelingprep.com/stable"
+  # FMP_API_KEY from env var.
+  cache_dir: "data/fundamentals"
+
+bars:
+  cache_dir: "data/bars"
+  adjustment: "split"
+  start_date: "2015-01-01"
+
+universe:
+  cache_path: "data/universe/universe.pkl"
+  refresh_cron: "0 4 * * 1"   # Monday 04:00 UTC
+
+logging:
+  level: "INFO"
+  format: "json"
+  path: "logs/canslim.log"
+
+postgres:
+  # DSN from env var DATABASE_URL.
+  schema: "canslim"
+
+redis:
+  # URL from env var REDIS_URL.
+  key_prefix: "canslim:"
+
+telegram:
+  # Token from env var TG_BOT_TOKEN.
+  allowed_user_ids: []   # Fill with owner Telegram user ID(s)
