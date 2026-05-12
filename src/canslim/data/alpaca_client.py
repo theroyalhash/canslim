@@ -1,0 +1,285 @@
+"""Alpaca REST client — assets + daily bars.
+
+Survivorship-free universe rule (v1 lesson + 2026 research):
+  Alpaca /v2/assets does NOT expose an explicit delisting_date. To make the
+  universe PIT-correct, we derive each inactive asset's last-tradable date
+  from the *last bar* in its OHLCV history (see `derive_last_bar_date`).
+  Eligibility at bar_date d:
+    active                          -> always eligible
+    inactive + last_bar_date >= d   -> eligible
+    inactive + last_bar_date <  d   -> excluded (already delisted at d)
+
+Rate limit: Alpaca = 200 req/min. We pair an asyncio semaphore (concurrency
+cap) with retry-on-429 to stay within budget.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from typing import Any, Literal
+
+import httpx
+
+from canslim._http import (
+    HTTP_NOT_FOUND,
+    HTTPClientError,
+    HTTPServerError,
+    RateLimiter,
+    request_with_retry,
+)
+
+TRADING_BASE_DEFAULT = "https://api.alpaca.markets"
+DATA_BASE_DEFAULT = "https://data.alpaca.markets/v2"
+
+AssetStatus = Literal["active", "inactive"]
+Adjustment = Literal["raw", "split", "dividend", "all"]
+
+
+@dataclass(frozen=True, slots=True)
+class AlpacaCredentials:
+    """API credentials. Loaded from env, never from VCS."""
+
+    api_key: str
+    secret_key: str
+    trading_base: str = TRADING_BASE_DEFAULT
+    data_base: str = DATA_BASE_DEFAULT
+
+
+@dataclass(frozen=True, slots=True)
+class Asset:
+    """An Alpaca asset record."""
+
+    id: str
+    symbol: str
+    name: str
+    exchange: str
+    asset_class: str
+    status: AssetStatus
+    tradable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Bar:
+    """A single OHLCV daily bar."""
+
+    bar_date: date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    trade_count: int = 0
+    vwap: float = 0.0
+
+
+@dataclass(slots=True)
+class BarsPage:
+    """One page of `get_daily_bars` results."""
+
+    symbol: str
+    bars: list[Bar]
+    next_page_token: str | None = None
+    raw_meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _auth_headers(creds: AlpacaCredentials) -> dict[str, str]:
+    return {
+        "APCA-API-KEY-ID": creds.api_key,
+        "APCA-API-SECRET-KEY": creds.secret_key,
+    }
+
+
+def _parse_bar(row: dict[str, Any]) -> Bar:
+    # Alpaca bar timestamp is RFC3339; we want naive date.
+    ts_raw = row["t"]
+    ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(UTC)
+    return Bar(
+        bar_date=ts.date(),
+        open=float(row["o"]),
+        high=float(row["h"]),
+        low=float(row["l"]),
+        close=float(row["c"]),
+        volume=int(row["v"]),
+        trade_count=int(row.get("n", 0)),
+        vwap=float(row.get("vw", 0.0)),
+    )
+
+
+class AlpacaClient:
+    """Async httpx client for Alpaca trading + data REST endpoints."""
+
+    def __init__(
+        self,
+        creds: AlpacaCredentials,
+        *,
+        max_concurrent: int = 10,
+        timeout: float = 30.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._creds = creds
+        self._limiter = RateLimiter(max_concurrent)
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            headers=_auth_headers(creds),
+            timeout=timeout,
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> AlpacaClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
+    # ------------------------------------------------------------------
+    # Assets
+    # ------------------------------------------------------------------
+
+    async def list_assets(self, *, status: AssetStatus) -> list[Asset]:
+        """List assets filtered by status (single page; assets fits in one call)."""
+        url = f"{self._creds.trading_base}/v2/assets"
+        params = {"status": status, "asset_class": "us_equity"}
+
+        async def op() -> httpx.Response:
+            async with self._limiter:
+                return await self._client.get(url, params=params)
+
+        resp = await request_with_retry(op)
+        data = resp.json()
+        if not isinstance(data, list):
+            raise HTTPClientError(
+                f"unexpected /v2/assets response shape: {type(data).__name__}",
+                status_code=resp.status_code,
+            )
+        return [
+            Asset(
+                id=str(row["id"]),
+                symbol=str(row["symbol"]),
+                name=str(row.get("name", "")),
+                exchange=str(row.get("exchange", "")),
+                asset_class=str(row.get("class", "us_equity")),
+                status=status,
+                tradable=bool(row.get("tradable", False)),
+            )
+            for row in data
+        ]
+
+    async def list_all_assets(self) -> list[Asset]:
+        """List BOTH active and inactive. Survivorship-free baseline (v1 lesson)."""
+        active = await self.list_assets(status="active")
+        inactive = await self.list_assets(status="inactive")
+        # Dedupe by (symbol, id) preferring active record.
+        by_key: dict[tuple[str, str], Asset] = {}
+        for a in active:
+            by_key[(a.symbol, a.id)] = a
+        for a in inactive:
+            by_key.setdefault((a.symbol, a.id), a)
+        return list(by_key.values())
+
+    # ------------------------------------------------------------------
+    # Bars
+    # ------------------------------------------------------------------
+
+    async def get_daily_bars_page(
+        self,
+        symbol: str,
+        *,
+        start: date,
+        end: date,
+        adjustment: Adjustment = "split",
+        page_token: str | None = None,
+        limit: int = 10_000,
+    ) -> BarsPage:
+        """Fetch one page of daily bars."""
+        if start > end:
+            raise ValueError(f"start={start} > end={end}")
+        url = f"{self._creds.data_base}/stocks/{symbol}/bars"
+        params: dict[str, str] = {
+            "timeframe": "1Day",
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "adjustment": adjustment,
+            "limit": str(limit),
+            "feed": "sip",
+        }
+        if page_token:
+            params["page_token"] = page_token
+
+        async def op() -> httpx.Response:
+            async with self._limiter:
+                return await self._client.get(url, params=params)
+
+        try:
+            resp = await request_with_retry(op)
+        except HTTPClientError as e:
+            if e.status_code == HTTP_NOT_FOUND:
+                return BarsPage(symbol=symbol, bars=[], next_page_token=None)
+            raise
+        data = resp.json()
+        rows = data.get("bars") or []
+        return BarsPage(
+            symbol=symbol,
+            bars=[_parse_bar(r) for r in rows],
+            next_page_token=data.get("next_page_token"),
+            raw_meta={k: v for k, v in data.items() if k not in {"bars"}},
+        )
+
+    async def get_daily_bars(
+        self,
+        symbol: str,
+        *,
+        start: date,
+        end: date,
+        adjustment: Adjustment = "split",
+    ) -> list[Bar]:
+        """Fetch all daily bars for [start, end], following pagination tokens."""
+        out: list[Bar] = []
+        token: str | None = None
+        while True:
+            page = await self.get_daily_bars_page(
+                symbol,
+                start=start,
+                end=end,
+                adjustment=adjustment,
+                page_token=token,
+            )
+            out.extend(page.bars)
+            token = page.next_page_token
+            if not token:
+                break
+        return out
+
+
+async def derive_last_bar_date(
+    client: AlpacaClient,
+    symbol: str,
+    *,
+    search_start: date,
+    search_end: date,
+) -> date | None:
+    """Last available daily bar date for `symbol` in [search_start, search_end].
+
+    Used to make survivorship-free universe work without an explicit delisting
+    date in /v2/assets. None if no bars exist in the window.
+    """
+    bars = await client.get_daily_bars(symbol, start=search_start, end=search_end)
+    if not bars:
+        return None
+    return max(b.bar_date for b in bars)
+
+
+__all__ = [
+    "AlpacaClient",
+    "AlpacaCredentials",
+    "Asset",
+    "AssetStatus",
+    "Bar",
+    "BarsPage",
+    "HTTPClientError",
+    "HTTPServerError",
+    "derive_last_bar_date",
+]
