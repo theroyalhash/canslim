@@ -19,12 +19,14 @@ Endpoints used:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
 
 from canslim._http import (
+    HTTP_FORBIDDEN,
+    HTTP_NOT_FOUND,
     HTTPClientError,
     RateLimiter,
     request_with_retry,
@@ -100,7 +102,7 @@ def _parse_accepted_date(raw: str) -> datetime:
     # Try canonical FMP format first.
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
         try:
-            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+            return datetime.strptime(s, fmt).replace(tzinfo=UTC)
         except ValueError:
             continue
     # Last resort: ISO with timezone.
@@ -219,7 +221,7 @@ class FMPClient:
         try:
             resp = await request_with_retry(op)
         except HTTPClientError as e:
-            if e.status_code in {403, 404}:
+            if e.status_code in {HTTP_FORBIDDEN, HTTP_NOT_FOUND}:
                 # FMP serves "no data" for unsupported symbols/periods this way.
                 return []
             raise

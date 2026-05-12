@@ -12,9 +12,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 
 from canslim.data.fmp_client import IncomeStatement, KeyMetric
+
+# Minimum row counts for PIT computations (book canon).
+MIN_ANNUAL_ROWS_FOR_3Y_CAGR = 4  # 4 points -> 3 year-over-year spans
+MIN_QUARTERS_FOR_TTM_YOY = 8  # last 4 + prior 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +47,7 @@ def _eligible_by_accepted(
     bar_date: date,
 ) -> list[EPSPoint]:
     """Filter to points with accepted_date.date() <= bar_date."""
-    cutoff = datetime.combine(bar_date, time.max, tzinfo=timezone.utc)
+    cutoff = datetime.combine(bar_date, time.max, tzinfo=UTC)
     return [p for p in points if p.accepted_date <= cutoff]
 
 
@@ -71,8 +75,7 @@ def quarterly_eps_yoy(
     candidates = [
         p
         for p in pts
-        if p.period_end.year == target_year
-        and abs(p.period_end.month - target_month) <= 1
+        if p.period_end.year == target_year and abs(p.period_end.month - target_month) <= 1
     ]
     if not candidates:
         return None
@@ -119,7 +122,7 @@ def annual_eps_cagr_3y(
     (book canon: any negative year fails A-gate).
     """
     pts = _eligible_by_accepted(_as_eps_points(annual), bar_date=bar_date)
-    if len(pts) < 4:
+    if len(pts) < MIN_ANNUAL_ROWS_FOR_3Y_CAGR:
         return None
     # Sort by period_end ascending then take last 4 distinct fiscal years.
     by_period = sorted(pts, key=lambda p: p.period_end)
@@ -144,7 +147,7 @@ def ttm_eps_yoy(
 ) -> float | None:
     """TTM EPS YoY: sum of last 4 accepted quarters vs prior 4."""
     pts = _eligible_by_accepted(_as_eps_points(quarterly), bar_date=bar_date)
-    if len(pts) < 8:
+    if len(pts) < MIN_QUARTERS_FOR_TTM_YOY:
         return None
     by_period = sorted(pts, key=lambda p: p.period_end)
     last_4 = by_period[-4:]

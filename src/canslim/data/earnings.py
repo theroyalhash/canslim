@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -27,22 +28,23 @@ def events_to_frame(events: Sequence[EarningsEvent]) -> pl.DataFrame:
     """Convert events to a polars frame, deduped."""
     if not events:
         return pl.DataFrame(schema=CALENDAR_COLUMNS)
-    return pl.DataFrame(
-        {
-            "symbol": [e.symbol for e in events],
-            "event_date": [e.event_date for e in events],
-        },
-        schema=CALENDAR_COLUMNS,
-    ).unique(subset=["symbol", "event_date"]).sort(["event_date", "symbol"])
+    return (
+        pl.DataFrame(
+            {
+                "symbol": [e.symbol for e in events],
+                "event_date": [e.event_date for e in events],
+            },
+            schema=CALENDAR_COLUMNS,
+        )
+        .unique(subset=["symbol", "event_date"])
+        .sort(["event_date", "symbol"])
+    )
 
 
-def write_calendar(path, frame: pl.DataFrame) -> None:  # type: ignore[no-untyped-def]
+def write_calendar(path: Path, frame: pl.DataFrame) -> None:
     """Write calendar frame to parquet, creating parent dir as needed."""
-    from pathlib import Path as _P  # local import to keep top imports tidy
-
-    p = _P(path) if not isinstance(path, _P) else path
-    p.parent.mkdir(parents=True, exist_ok=True)
-    frame.write_parquet(p)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.write_parquet(path)
 
 
 def next_earnings_after(

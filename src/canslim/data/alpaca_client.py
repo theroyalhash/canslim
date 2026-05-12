@@ -16,12 +16,13 @@ cap) with retry-on-429 to stay within budget.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 import httpx
 
 from canslim._http import (
+    HTTP_NOT_FOUND,
     HTTPClientError,
     HTTPServerError,
     RateLimiter,
@@ -92,7 +93,7 @@ def _auth_headers(creds: AlpacaCredentials) -> dict[str, str]:
 def _parse_bar(row: dict[str, Any]) -> Bar:
     # Alpaca bar timestamp is RFC3339; we want naive date.
     ts_raw = row["t"]
-    ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+    ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(UTC)
     return Bar(
         bar_date=ts.date(),
         open=float(row["o"]),
@@ -215,7 +216,7 @@ class AlpacaClient:
         try:
             resp = await request_with_retry(op)
         except HTTPClientError as e:
-            if e.status_code == 404:
+            if e.status_code == HTTP_NOT_FOUND:
                 return BarsPage(symbol=symbol, bars=[], next_page_token=None)
             raise
         data = resp.json()
