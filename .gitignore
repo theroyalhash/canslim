@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# uv
+.uv/
+
+# Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Project-specific
+data/
+audit_reports/*.md
+!audit_reports/.gitkeep
+
+# Secrets — NEVER commit
+.env
+.env.*
+!.env.example
+config/local.yaml
+config/capital.yaml
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# Docker
+.docker/
