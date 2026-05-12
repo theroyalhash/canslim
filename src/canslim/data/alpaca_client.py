@@ -23,14 +23,25 @@ import httpx
 
 from canslim._http import (
     HTTP_NOT_FOUND,
+    ConcurrencyLimiter,
     HTTPClientError,
     HTTPServerError,
-    RateLimiter,
+    TokenBucketRateLimiter,
     request_with_retry,
 )
 
-TRADING_BASE_DEFAULT = "https://api.alpaca.markets"
+# Phase 2-5 default is paper per SPEC. Owner explicitly opts into live by
+# setting ALPACA_TRADING_BASE=https://api.alpaca.markets (or passing
+# trading_base= directly). Paper and live are separate APIs with separate
+# keys; mixing them returns 401.
+TRADING_BASE_PAPER = "https://paper-api.alpaca.markets"
+TRADING_BASE_LIVE = "https://api.alpaca.markets"
+TRADING_BASE_DEFAULT = TRADING_BASE_PAPER
 DATA_BASE_DEFAULT = "https://data.alpaca.markets/v2"
+
+# Alpaca rate limit: 200 req/min on free plans. Default to 3 req/sec.
+DEFAULT_RATE_PER_SEC = 3.0
+DEFAULT_BURST = 6
 
 AssetStatus = Literal["active", "inactive"]
 Adjustment = Literal["raw", "split", "dividend", "all"]
@@ -114,11 +125,14 @@ class AlpacaClient:
         creds: AlpacaCredentials,
         *,
         max_concurrent: int = 10,
+        rate_per_sec: float = DEFAULT_RATE_PER_SEC,
+        burst: int = DEFAULT_BURST,
         timeout: float = 30.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._creds = creds
-        self._limiter = RateLimiter(max_concurrent)
+        self._concurrency = ConcurrencyLimiter(max_concurrent)
+        self._rate = TokenBucketRateLimiter(rate_per_sec=rate_per_sec, burst=burst)
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             headers=_auth_headers(creds),
@@ -145,7 +159,7 @@ class AlpacaClient:
         params = {"status": status, "asset_class": "us_equity"}
 
         async def op() -> httpx.Response:
-            async with self._limiter:
+            async with self._rate, self._concurrency:
                 return await self._client.get(url, params=params)
 
         resp = await request_with_retry(op)
@@ -210,7 +224,7 @@ class AlpacaClient:
             params["page_token"] = page_token
 
         async def op() -> httpx.Response:
-            async with self._limiter:
+            async with self._rate, self._concurrency:
                 return await self._client.get(url, params=params)
 
         try:

@@ -23,6 +23,7 @@ import polars as pl
 
 from canslim.data.alpaca_client import Asset
 from canslim.data.fmp_client import CompanyProfile
+from canslim.universe.security_filter import classify_security
 
 UNIVERSE_COLUMNS: dict[str, pl.DataType] = {
     "symbol": pl.String(),
@@ -38,6 +39,7 @@ UNIVERSE_COLUMNS: dict[str, pl.DataType] = {
     "ipo_date": pl.Date(),
     "is_etf": pl.Boolean(),
     "is_adr": pl.Boolean(),
+    "security_type": pl.String(),
 }
 
 
@@ -58,6 +60,7 @@ class UniverseRow:
     ipo_date: date | None
     is_etf: bool
     is_adr: bool
+    security_type: str | None
 
 
 def enrich(
@@ -84,6 +87,7 @@ def enrich(
                 ipo_date=prof.ipo_date if prof else None,
                 is_etf=bool(prof.is_etf) if prof else False,
                 is_adr=bool(prof.is_adr) if prof else False,
+                security_type=prof.security_type if prof else None,
             )
         )
     return rows
@@ -108,6 +112,7 @@ def to_frame(rows: list[UniverseRow]) -> pl.DataFrame:
             "ipo_date": [r.ipo_date for r in rows],
             "is_etf": [r.is_etf for r in rows],
             "is_adr": [r.is_adr for r in rows],
+            "security_type": [r.security_type for r in rows],
         },
         schema=UNIVERSE_COLUMNS,
     ).sort("symbol")
@@ -120,14 +125,8 @@ def _is_reit(sector: str | None, industry: str | None) -> bool:
     return "reit" in s or "reit" in i or "real estate" in s
 
 
-def _is_spac_name(name: str) -> bool:
-    n = name.lower()
-    return (
-        "acquisition corp" in n
-        or "acquisition company" in n
-        or n.endswith(" spac")
-        or " spac " in f" {n} "
-    )
+def _is_common_stock_row(symbol: str, name: str, security_type: str | None) -> bool:
+    return classify_security(symbol=symbol, name=name, security_type=security_type).is_common_stock
 
 
 def apply_static_filters(
@@ -135,13 +134,25 @@ def apply_static_filters(
     *,
     canon: Mapping[str, Any],
 ) -> pl.DataFrame:
-    """Apply non-time-varying filters from canon.universe."""
+    """Apply non-time-varying, non-numeric universe filters.
+
+    Numeric filters (mcap floor/ceiling, price, dollar-volume, share-volume)
+    moved out per Bug 7 — they are PIT predicates applied in the backtest
+    engine, not in the universe build. Truly-delisted tickers have current
+    mcap = 0 in FMP, so a static `min_market_cap` filter at build time silently
+    drops them and breaks survivorship-free. PIT mcap is computed in Phase 3
+    from `close x shares_outstanding` on each bar_date.
+
+    What still applies here:
+      - exchange whitelist + asset_class == us_equity
+      - exclude ETF / ADR / REIT
+      - exclude SPAC + junk securities (units, warrants, rights, preferreds,
+        depositary shares, debentures) via `security_filter`
+    """
     u = canon["universe"]
     exchanges = [str(x).upper() for x in u["exchanges"]]
     excl_etf = bool(u["exclude_etf"])
     excl_adr = bool(u.get("exclude_adr", False))
-    min_cap = u.get("min_market_cap_usd")
-    max_cap = u.get("max_market_cap_usd")
     excl_reit = bool(u["exclude_reit"])
     excl_spac = bool(u["exclude_spac"])
 
@@ -164,15 +175,14 @@ def apply_static_filters(
         out = out.filter(~pl.col("_is_reit")).drop("_is_reit")
     if excl_spac:
         out = out.with_columns(
-            pl.col("name").map_elements(_is_spac_name, return_dtype=pl.Boolean).alias("_is_spac")
+            pl.struct(["symbol", "name", "security_type"])
+            .map_elements(
+                lambda s: _is_common_stock_row(s["symbol"], s["name"], s["security_type"]),
+                return_dtype=pl.Boolean,
+            )
+            .alias("_is_common")
         )
-        out = out.filter(~pl.col("_is_spac")).drop("_is_spac")
-    if min_cap is not None:
-        out = out.filter(
-            pl.col("market_cap").is_not_null() & (pl.col("market_cap") >= float(min_cap))
-        )
-    if max_cap is not None:
-        out = out.filter(pl.col("market_cap") <= float(max_cap))
+        out = out.filter(pl.col("_is_common")).drop("_is_common")
     return out
 
 
@@ -190,7 +200,11 @@ def pit_eligible(
     """
     u = canon["universe"]
     min_months = int(u["min_months_since_ipo"])
-    cutoff = date(as_of.year - min_months // 12, max(1, as_of.month - min_months % 12), 1)
+    # Subtract `min_months` calendar months from `as_of`. Days held at 1 for
+    # whole-month comparison; the previous expression had an off-by-month
+    # at month boundaries (e.g. 2024-12 minus 12 months yielded 2023-01).
+    total_months = as_of.year * 12 + (as_of.month - 1) - min_months
+    cutoff = date(total_months // 12, (total_months % 12) + 1, 1)
 
     out = universe
     # Alive at as_of

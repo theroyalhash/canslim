@@ -4,7 +4,121 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
-## [Unreleased] — Phase 2 Data Layer + Universe
+## [Unreleased] — Phase 2 GATE Fixes (Bugs 1-8 from issue #3 + owner notes)
+
+Real-world Phase 2 GATE run on VPS revealed bugs not covered by sandbox
+fixture tests. This PR fixes Bugs 1–4 + 6–8; the gap at #5 was not
+assigned in the owner brief. Bug 7 is a structural redesign of the
+universe pipeline.
+
+### Fixed
+
+- **Bug 1 (issue #3):** `AlpacaCredentials` now defaults to the paper trading
+  endpoint per SPEC § Phase 2-5. Paper and live URLs are constants:
+  `TRADING_BASE_PAPER`, `TRADING_BASE_LIVE`. Both `scripts/build_universe.py`
+  and `scripts/sync_bars.py` read `ALPACA_TRADING_BASE` from env (defaults
+  to paper) and log the resolved endpoint at startup.
+- **Bug 2 (issue #3):** `scripts/_bootstrap.py` autoloads `.env` from the
+  repo root and CWD. `python-dotenv==1.0.1` is now an explicit runtime
+  dependency. Cron / systemd / fresh-shell runs no longer need
+  `set -a; source .env`. Typed helpers `require_env`, `get_env_int`,
+  `get_env_str` for clean failures.
+- **Bug 3 (rate limiter):** `canslim._http` now has two distinct guards:
+  `ConcurrencyLimiter` (semaphore, capped parallelism — the previous misnamed
+  `RateLimiter`) and `TokenBucketRateLimiter` (real requests-per-second cap
+  backed by `aiolimiter`). The FMP client stacks both; defaults track FMP
+  Starter (4 req/sec, burst 8 ≈ 80% of the 300/min cap). Tunable via env
+  `FMP_RATE_PER_SEC`, `FMP_BURST`. Alpaca client also gets a rate limit
+  default (3 req/sec, burst 6). `RateLimiter` kept as a back-compat alias.
+- **Bug 3 (Retry-After):** `request_with_retry` honours the `Retry-After`
+  header on 429 (parsed as seconds, capped at 120s) before tenacity's
+  exponential backoff. Falls back to jittered backoff when the header is
+  missing or malformed.
+- **Bug 4 (failure isolation):** `build_universe._fetch_profile_isolated`
+  and `sync_bars._sync_one_isolated` wrap each per-symbol task in
+  try/except, returning `(symbol, result, err)` tuples. Previously a single
+  failing coroutine propagated out of `asyncio.as_completed`, exited the
+  `async with` block, closed the underlying `httpx.AsyncClient`, and
+  cascaded "client has been closed" on every other in-flight task.
+- **Bug 6 (SPAC + junk filter):** New module
+  `canslim.universe.security_filter` rejects SPAC units (AACQU, APXTU),
+  warrants (X.W), rights (X.R), preferred shares (ACGLP, BAC-PA, X.PRB),
+  depositary shares, debentures, and trusts. Three-layer detection:
+  FMP `securityType` / `assetSubType` -> symbol pattern -> name keyword.
+  Allow-list for legitimate class shares (BRK.A/B, BF.A/B, GEF.B, etc.).
+  Wired into `apply_static_filters` when `canon.universe.exclude_spac=true`
+  AND into `build_universe`'s pre-FMP symbol prefilter to save FMP credits.
+- **Bug 7 (universe metric redesign):** `apply_static_filters` no longer
+  drops symbols by `min_market_cap_usd`, `max_market_cap_usd`, or any other
+  numeric predicate. Those filters were silently removing truly-delisted
+  tickers, since FMP reports `marketCap = 0` for them after delisting.
+  Numeric mcap / price / volume gating is now a PIT predicate in the
+  backtest engine (Phase 3), computed daily from bars + fundamentals.
+  New script `scripts/verify_universe.py` implements the correct Phase 2
+  GATE: count symbols whose `last_bar_date < end_date - 30 days` against
+  the bars cache; PASS at >= 500.
+- **Bug 8 (empty profiles visibility):** `build_universe` logs sample
+  symbols and error reasons for the 18% of FMP `profile()` calls that
+  return empty / fail. This makes it actionable to decide whether the
+  misses are junk or real.
+- **Off-by-month in `pit_eligible` IPO seasoning:** the cutoff calculation
+  `date(year - min_months//12, max(1, month - min_months%12), 1)` produced
+  the wrong month on year-boundary subtractions (e.g. 2024-12 minus 12
+  months yielded 2023-01 instead of 2023-12). Replaced with total-month
+  arithmetic.
+
+### Added
+
+- `scripts/_bootstrap.py` — shared env loader for scripts.
+- `scripts/verify_universe.py` — Phase 2 GATE checker.
+- `canslim.universe.security_filter` — junk-security classifier with
+  multi-signal detection + allow-list.
+- `canslim._http.TokenBucketRateLimiter` and `ConcurrencyLimiter` — split
+  the previous misnamed `RateLimiter` into the two distinct guards.
+- Tests:
+  - `tests/test_security_filter.py` — fixture cases for legitimate common
+    stock + junk securities + edge cases. Three Hypothesis property tests
+    (no false positives on short tickers, never reject class shares,
+    always reject unit-suffix tickers).
+  - `tests/test_http.py` — concurrency limiter cap, token-bucket sustained
+    rate, zero-rate disabled fast path, `Retry-After` parsing (valid /
+    missing / malformed / capped), retry exhaustion semantics.
+  - `tests/test_universe.py` — new cases: SPAC unit rejection by symbol,
+    preferred depositary rejection, mcap filter no longer drops symbols.
+
+### Changed
+
+- `pyproject.toml`: added `python-dotenv==1.0.1`, `aiolimiter==1.2.1` to
+  runtime deps. Coverage scope tightened via `omit` on Phase 3+ stub
+  modules (cleaner output, no spurious "module not imported" warnings).
+- `.env.example`: documents `ALPACA_TRADING_BASE`, `FMP_RATE_PER_SEC`,
+  `FMP_BURST`.
+- `README.md`: new sections on universe build vs PIT predicates, junk
+  security classifier, rate limiting + retries, updated bootstrap script
+  examples including `verify_universe`.
+
+### Local validation
+
+- `ruff check`: clean
+- `ruff format --check`: 54 files already formatted
+- `mypy --strict`: 49 source files, no issues
+- `pytest`: 103 passed, coverage 87.80% on core (Phase 2 GATE >= 75%)
+
+### Phase 2 GATE (re-attempt)
+
+- [x] Bugs 1, 2, 3, 4, 6, 7, 8 fixed and tested
+- [ ] Owner re-runs `build_universe` on VPS (should now hit ~6–8k common
+      stock candidates, no SPAC junk).
+- [ ] Owner runs `sync_bars` against the new universe.
+- [ ] Owner runs `verify_universe` — PASS at `n_truly_delisted >= 500`.
+
+### Follow-ups (not in this PR per owner directive)
+
+- Reconciliation of `canon.yaml` 107 vs SPEC's stated 84 parameters: open
+  as a separate `canon-change/` PR after this merges, since it is a
+  content change rather than refactor.
+
+## [0.1.0+phase-2] — Phase 2 Data Layer + Universe
 
 ### Added
 - `canslim._http` — shared retry/rate-limit primitives (tenacity + httpx).

@@ -49,6 +49,7 @@ def _profile(
     ipo: date | None = date(2010, 1, 1),
     etf: bool = False,
     adr: bool = False,
+    security_type: str | None = "Common Stock",
 ) -> CompanyProfile:
     return CompanyProfile(
         symbol=sym,
@@ -59,6 +60,7 @@ def _profile(
         is_actively_trading=True,
         is_etf=etf,
         is_adr=adr,
+        security_type=security_type,
     )
 
 
@@ -99,14 +101,16 @@ def test_enrich_joins_profile_and_last_bar() -> None:
     assert rows[0].last_bar_date == date(2024, 1, 5)
 
 
-def test_static_filter_drops_low_cap() -> None:
+def test_static_filter_no_longer_drops_low_cap() -> None:
+    # Bug 7 fix: mcap filter is now PIT in the backtest, not at universe build.
+    # Both rows must survive `apply_static_filters` regardless of mcap.
     rows = enrich(
         [_asset("AAA"), _asset("BBB")],
         {"AAA": _profile("AAA", mcap=100_000_000), "BBB": _profile("BBB", mcap=400_000_000)},
         {},
     )
     out = apply_static_filters(to_frame(rows), canon=_canon())
-    assert out["symbol"].to_list() == ["BBB"]
+    assert set(out["symbol"].to_list()) == {"AAA", "BBB"}
 
 
 def test_static_filter_drops_etf() -> None:
@@ -133,6 +137,26 @@ def test_static_filter_drops_spac_by_name() -> None:
     rows = enrich(
         [_asset("XACQ", name="X Acquisition Corp")],
         {"XACQ": _profile("XACQ")},
+        {},
+    )
+    out = apply_static_filters(to_frame(rows), canon=_canon())
+    assert out.is_empty()
+
+
+def test_static_filter_drops_spac_unit_by_symbol() -> None:
+    rows = enrich(
+        [_asset("AACQU", name="Artius Acquisition Inc. Unit")],
+        {"AACQU": _profile("AACQU", security_type="Unit")},
+        {},
+    )
+    out = apply_static_filters(to_frame(rows), canon=_canon())
+    assert out.is_empty()
+
+
+def test_static_filter_drops_preferred_depositary() -> None:
+    rows = enrich(
+        [_asset("ACGLP", name="Arch Capital 5.45% Depositary Shares")],
+        {"ACGLP": _profile("ACGLP", security_type="Preferred")},
         {},
     )
     out = apply_static_filters(to_frame(rows), canon=_canon())

@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import structlog
 
-from canslim.data.alpaca_client import AlpacaClient, AlpacaCredentials
+from canslim.data.alpaca_client import (
+    TRADING_BASE_DEFAULT,
+    AlpacaClient,
+    AlpacaCredentials,
+)
 from canslim.data.bars import (
     bars_to_frame,
     last_cached_date,
@@ -27,6 +30,7 @@ from canslim.data.bars import (
     merge_bars,
     write_bars,
 )
+from scripts._bootstrap import get_env_str, load_env, require_env
 
 log = structlog.get_logger(__name__)
 
@@ -71,46 +75,61 @@ async def _sync_one(
     return symbol, len(new_bars)
 
 
+async def _sync_one_isolated(
+    client: AlpacaClient,
+    cache_dir: Path,
+    symbol: str,
+    *,
+    start: date,
+    end: date,
+) -> tuple[str, int, str | None]:
+    """Wrap `_sync_one` so a single failure does not kill the pool."""
+    try:
+        sym, n = await _sync_one(client, cache_dir, symbol, start=start, end=end)
+        return sym, n, None
+    except Exception as e:
+        return symbol, 0, f"{type(e).__name__}: {e}"
+
+
 async def _amain(argv: list[str]) -> int:
     args = _parse_args(argv)
+    load_env()
     symbols = _resolve_symbols(args)
     if not symbols:
         log.error("no symbols provided; pass --symbols or --symbols-file")
         return 2
 
-    api_key = os.environ.get("ALPACA_API_KEY")
-    secret = os.environ.get("ALPACA_SECRET_KEY")
-    if not api_key or not secret:
-        log.error("missing env vars ALPACA_API_KEY / ALPACA_SECRET_KEY")
-        return 2
+    api_key = require_env("ALPACA_API_KEY")
+    secret = require_env("ALPACA_SECRET_KEY")
+    trading_base = get_env_str("ALPACA_TRADING_BASE", default=TRADING_BASE_DEFAULT)
 
-    creds = AlpacaCredentials(api_key=api_key, secret_key=secret)
+    creds = AlpacaCredentials(api_key=api_key, secret_key=secret, trading_base=trading_base)
     log.info(
         "sync_bars.start",
         n_symbols=len(symbols),
         start=args.start.isoformat(),
         end=args.end.isoformat(),
         cache_dir=str(args.cache_dir),
+        alpaca_endpoint=trading_base,
     )
 
     started = datetime.now()
     async with AlpacaClient(creds, max_concurrent=args.concurrency) as client:
         results = await asyncio.gather(
             *(
-                _sync_one(client, args.cache_dir, s, start=args.start, end=args.end)
+                _sync_one_isolated(client, args.cache_dir, s, start=args.start, end=args.end)
                 for s in symbols
             ),
-            return_exceptions=True,
         )
 
     n_ok, n_err, total_new = 0, 0, 0
-    for r in results:
-        if isinstance(r, BaseException):
+    for sym, n, err in results:
+        if err is not None:
             n_err += 1
-            log.warning("sync_bars.error", err=str(r))
+            log.warning("sync_bars.error", symbol=sym, err=err)
             continue
         n_ok += 1
-        total_new += r[1]
+        total_new += n
     elapsed = (datetime.now() - started).total_seconds()
     log.info(
         "sync_bars.done",
