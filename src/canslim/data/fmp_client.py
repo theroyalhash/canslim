@@ -1,0 +1,381 @@
+"""FMP /stable client — income-statement, key-metrics, earnings-calendar, profile.
+
+ALL calls are cache-first; never hot-path realtime per SPEC.
+
+PIT anchor (v1 lesson):
+  - `acceptedDate`  = SEC submission timestamp -> THIS is the PIT anchor
+  - `fillingDate`   = filing date (day precision)         -- NOT used
+  - `date` / period = fiscal period end                    -- NOT used as PIT
+  Using period-end leaks ~0.4 Calmar in v1. Hard-baked rule.
+
+Endpoints used:
+  /stable/income-statement?symbol=X&period={quarter|annual}&limit=N
+  /stable/key-metrics?symbol=X&period=annual&limit=N
+  /stable/ratios?symbol=X&period=annual&limit=N        (fallback when roe null)
+  /stable/earnings-calendar?from=...&to=...            (max 3-month window)
+  /stable/profile?symbol=X
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal
+
+import httpx
+
+from canslim._http import (
+    HTTPClientError,
+    RateLimiter,
+    request_with_retry,
+)
+
+BASE_DEFAULT = "https://financialmodelingprep.com/stable"
+
+Period = Literal["quarter", "annual"]
+
+
+@dataclass(frozen=True, slots=True)
+class FMPCredentials:
+    """FMP API credentials."""
+
+    api_key: str
+    base_url: str = BASE_DEFAULT
+
+
+@dataclass(frozen=True, slots=True)
+class IncomeStatement:
+    """A normalised income-statement row.
+
+    `accepted_date` is the PIT anchor. `period_end` is the fiscal period end.
+    """
+
+    symbol: str
+    period_end: date  # `date` in FMP
+    accepted_date: datetime  # `acceptedDate` in FMP (PIT anchor)
+    period: str  # "Q1" | "Q2" | "Q3" | "Q4" | "FY"
+    calendar_year: int | None
+    fiscal_year: int | None
+    eps: float | None
+    eps_diluted: float | None
+    revenue: float | None
+    net_income: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class KeyMetric:
+    """A normalised key-metrics row."""
+
+    symbol: str
+    period_end: date
+    period: str
+    roe: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class EarningsEvent:
+    """A scheduled earnings event."""
+
+    symbol: str
+    event_date: date
+
+
+@dataclass(frozen=True, slots=True)
+class CompanyProfile:
+    """Subset of /stable/profile fields used by universe + L-gate."""
+
+    symbol: str
+    market_cap: float | None
+    sector: str | None
+    industry: str | None
+    ipo_date: date | None
+    is_actively_trading: bool
+    is_etf: bool
+    is_adr: bool
+
+
+def _parse_accepted_date(raw: str) -> datetime:
+    """Parse `acceptedDate`. Common formats: 'YYYY-MM-DD HH:MM:SS' or ISO."""
+    s = raw.strip()
+    # Try canonical FMP format first.
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    # Last resort: ISO with timezone.
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def _opt_float(row: dict[str, Any], *keys: str) -> float | None:
+    for k in keys:
+        v = row.get(k)
+        if v is None:
+            continue
+        if isinstance(v, int | float):
+            return float(v)
+        if isinstance(v, str) and v.strip():
+            try:
+                return float(v)
+            except ValueError:
+                continue
+    return None
+
+
+def _opt_date(value: Any) -> date | None:
+    if not value:
+        return None
+    if isinstance(value, date):
+        return value
+    s = str(value)
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def _parse_income(row: dict[str, Any]) -> IncomeStatement:
+    return IncomeStatement(
+        symbol=str(row["symbol"]),
+        period_end=date.fromisoformat(str(row["date"])[:10]),
+        accepted_date=_parse_accepted_date(str(row["acceptedDate"])),
+        period=str(row.get("period", "")),
+        calendar_year=int(row["calendarYear"]) if row.get("calendarYear") else None,
+        fiscal_year=int(row["fiscalYear"]) if row.get("fiscalYear") else None,
+        eps=_opt_float(row, "eps"),
+        eps_diluted=_opt_float(row, "epsdiluted", "epsDiluted"),
+        revenue=_opt_float(row, "revenue"),
+        net_income=_opt_float(row, "netIncome"),
+    )
+
+
+def _parse_key_metric(row: dict[str, Any]) -> KeyMetric:
+    return KeyMetric(
+        symbol=str(row["symbol"]),
+        period_end=date.fromisoformat(str(row["date"])[:10]),
+        period=str(row.get("period", "")),
+        roe=_opt_float(row, "roe", "returnOnEquity"),
+    )
+
+
+def _parse_earnings(row: dict[str, Any]) -> EarningsEvent | None:
+    sym = row.get("symbol")
+    d_raw = row.get("date")
+    if not sym or not d_raw:
+        return None
+    d = _opt_date(d_raw)
+    if d is None:
+        return None
+    return EarningsEvent(symbol=str(sym), event_date=d)
+
+
+def _parse_profile(row: dict[str, Any]) -> CompanyProfile:
+    return CompanyProfile(
+        symbol=str(row["symbol"]),
+        market_cap=_opt_float(row, "marketCap", "mktCap"),
+        sector=row.get("sector"),
+        industry=row.get("industry"),
+        ipo_date=_opt_date(row.get("ipoDate")),
+        is_actively_trading=bool(row.get("isActivelyTrading", True)),
+        is_etf=bool(row.get("isEtf", False)),
+        is_adr=bool(row.get("isAdr", False)),
+    )
+
+
+class FMPClient:
+    """Async httpx client for FMP /stable endpoints."""
+
+    def __init__(
+        self,
+        creds: FMPCredentials,
+        *,
+        max_concurrent: int = 5,
+        timeout: float = 30.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._creds = creds
+        self._limiter = RateLimiter(max_concurrent)
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(timeout=timeout)
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> FMPClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
+    async def _get_json(self, path: str, params: dict[str, str]) -> Any:
+        params_with_key = {**params, "apikey": self._creds.api_key}
+        url = f"{self._creds.base_url}/{path.lstrip('/')}"
+
+        async def op() -> httpx.Response:
+            async with self._limiter:
+                return await self._client.get(url, params=params_with_key)
+
+        try:
+            resp = await request_with_retry(op)
+        except HTTPClientError as e:
+            if e.status_code in {403, 404}:
+                # FMP serves "no data" for unsupported symbols/periods this way.
+                return []
+            raise
+        return resp.json()
+
+    # ------------------------------------------------------------------
+    # Income statement
+    # ------------------------------------------------------------------
+
+    async def income_statement(
+        self,
+        symbol: str,
+        *,
+        period: Period,
+        limit: int = 40,
+    ) -> list[IncomeStatement]:
+        """Return rows sorted by `accepted_date` ascending (oldest first)."""
+        raw = await self._get_json(
+            "income-statement",
+            {"symbol": symbol, "period": period, "limit": str(limit)},
+        )
+        if not isinstance(raw, list):
+            return []
+        parsed: list[IncomeStatement] = []
+        for row in raw:
+            if not isinstance(row, dict) or "acceptedDate" not in row:
+                continue
+            parsed.append(_parse_income(row))
+        parsed.sort(key=lambda r: r.accepted_date)
+        return parsed
+
+    # ------------------------------------------------------------------
+    # Key metrics + ratios fallback
+    # ------------------------------------------------------------------
+
+    async def key_metrics_annual(
+        self,
+        symbol: str,
+        *,
+        limit: int = 10,
+    ) -> list[KeyMetric]:
+        """Annual key metrics. Sorted by `period_end` ascending."""
+        raw = await self._get_json(
+            "key-metrics",
+            {"symbol": symbol, "period": "annual", "limit": str(limit)},
+        )
+        if not isinstance(raw, list):
+            return []
+        out = [_parse_key_metric(r) for r in raw if isinstance(r, dict)]
+        out.sort(key=lambda r: r.period_end)
+        return out
+
+    async def ratios_annual(
+        self,
+        symbol: str,
+        *,
+        limit: int = 10,
+    ) -> list[KeyMetric]:
+        """Fallback ROE source from /stable/ratios when key-metrics roe is null."""
+        raw = await self._get_json(
+            "ratios",
+            {"symbol": symbol, "period": "annual", "limit": str(limit)},
+        )
+        if not isinstance(raw, list):
+            return []
+        out = [_parse_key_metric(r) for r in raw if isinstance(r, dict)]
+        out.sort(key=lambda r: r.period_end)
+        return out
+
+    async def annual_roe_series(
+        self,
+        symbol: str,
+        *,
+        limit: int = 10,
+    ) -> list[KeyMetric]:
+        """ROE merged from key-metrics with ratios fallback (per SPEC)."""
+        primary = await self.key_metrics_annual(symbol, limit=limit)
+        missing = [m for m in primary if m.roe is None]
+        if not missing:
+            return primary
+        backup = await self.ratios_annual(symbol, limit=limit)
+        backup_by_period = {m.period_end: m for m in backup}
+        return [
+            m
+            if m.roe is not None
+            else KeyMetric(
+                symbol=m.symbol,
+                period_end=m.period_end,
+                period=m.period,
+                roe=(backup_by_period.get(m.period_end) or m).roe,
+            )
+            for m in primary
+        ]
+
+    # ------------------------------------------------------------------
+    # Earnings calendar (3-month batching)
+    # ------------------------------------------------------------------
+
+    async def earnings_calendar(
+        self,
+        *,
+        start: date,
+        end: date,
+    ) -> list[EarningsEvent]:
+        """Earnings calendar across [start, end], auto-batched into 3-month windows."""
+        if start > end:
+            raise ValueError(f"start={start} > end={end}")
+        out: list[EarningsEvent] = []
+        cur = start
+        # FMP caps the window at ~3 months per request.
+        batch = timedelta(days=85)
+        while cur <= end:
+            batch_end = min(cur + batch, end)
+            raw = await self._get_json(
+                "earnings-calendar",
+                {"from": cur.isoformat(), "to": batch_end.isoformat()},
+            )
+            if isinstance(raw, list):
+                for row in raw:
+                    if isinstance(row, dict):
+                        ev = _parse_earnings(row)
+                        if ev is not None:
+                            out.append(ev)
+            cur = batch_end + timedelta(days=1)
+        # Stable, dedup by (symbol, event_date).
+        seen: set[tuple[str, date]] = set()
+        unique: list[EarningsEvent] = []
+        for ev in out:
+            key = (ev.symbol, ev.event_date)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(ev)
+        unique.sort(key=lambda e: (e.event_date, e.symbol))
+        return unique
+
+    # ------------------------------------------------------------------
+    # Profile
+    # ------------------------------------------------------------------
+
+    async def profile(self, symbol: str) -> CompanyProfile | None:
+        raw = await self._get_json("profile", {"symbol": symbol})
+        if not isinstance(raw, list) or not raw:
+            return None
+        first = raw[0]
+        if not isinstance(first, dict):
+            return None
+        return _parse_profile(first)
+
+
+__all__ = [
+    "CompanyProfile",
+    "EarningsEvent",
+    "FMPClient",
+    "FMPCredentials",
+    "IncomeStatement",
+    "KeyMetric",
+    "Period",
+]

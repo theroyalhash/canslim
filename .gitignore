@@ -35,8 +35,8 @@ coverage.xml
 *.swo
 .DS_Store
 
-# Project-specific
-data/
+# Project-specific (root-level data directory only; src/canslim/data is code)
+/data/
 audit_reports/*.md
 !audit_reports/.gitkeep
 

@@ -39,7 +39,10 @@ dev = [
     "pytest==8.3.4",
     "pytest-cov==6.0.0",
     "pytest-asyncio==0.25.0",
+    "pytest-httpx==0.35.0",
+    "hypothesis==6.122.3",
     "types-pyyaml==6.0.12.20241230",
+    "freezegun==1.5.1",
 ]
 
 [build-system]
@@ -136,9 +139,9 @@ addopts = [
     "-ra",
     "--strict-markers",
     "--strict-config",
-    "--cov=canslim",
+    "--cov",
     "--cov-report=term-missing",
-    "--cov-fail-under=0", # Phase 1 has stubs; coverage gate lifts in Phase 2
+    "--cov-fail-under=75", # Phase 2 GATE: 75% on core; scope set in [tool.coverage.run]
 ]
 testpaths = ["tests"]
 pythonpath = ["src"]
@@ -149,7 +152,13 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["src/canslim"]
+# Phase 2 GATE: 75% on core. Phase 3+ modules are excluded until they ship.
+source_pkgs = ["canslim.data", "canslim.universe"]
+source = [
+    "src/canslim/_http.py",
+    "src/canslim/config.py",
+    "src/canslim/portfolio/sizing.py",
+]
 branch = true
 
 [tool.coverage.report]
