@@ -27,12 +27,18 @@ import httpx
 from canslim._http import (
     HTTP_FORBIDDEN,
     HTTP_NOT_FOUND,
+    ConcurrencyLimiter,
     HTTPClientError,
-    RateLimiter,
+    TokenBucketRateLimiter,
     request_with_retry,
 )
 
 BASE_DEFAULT = "https://financialmodelingprep.com/stable"
+
+# FMP Starter plan: 300 req/min. Defaults below are 80% of cap.
+# Override via env in scripts (FMP_RATE_PER_SEC, FMP_BURST).
+DEFAULT_RATE_PER_SEC = 4.0
+DEFAULT_BURST = 8
 
 Period = Literal["quarter", "annual"]
 
@@ -94,6 +100,7 @@ class CompanyProfile:
     is_actively_trading: bool
     is_etf: bool
     is_adr: bool
+    security_type: str | None = None  # FMP `securityType` if present (Bug 6)
 
 
 def _parse_accepted_date(raw: str) -> datetime:
@@ -172,6 +179,7 @@ def _parse_earnings(row: dict[str, Any]) -> EarningsEvent | None:
 
 
 def _parse_profile(row: dict[str, Any]) -> CompanyProfile:
+    security_type = row.get("securityType") or row.get("assetSubType")
     return CompanyProfile(
         symbol=str(row["symbol"]),
         market_cap=_opt_float(row, "marketCap", "mktCap"),
@@ -181,22 +189,32 @@ def _parse_profile(row: dict[str, Any]) -> CompanyProfile:
         is_actively_trading=bool(row.get("isActivelyTrading", True)),
         is_etf=bool(row.get("isEtf", False)),
         is_adr=bool(row.get("isAdr", False)),
+        security_type=str(security_type) if security_type else None,
     )
 
 
 class FMPClient:
-    """Async httpx client for FMP /stable endpoints."""
+    """Async httpx client for FMP /stable endpoints.
+
+    Stacks two guards (Bug 3 fix):
+      - ConcurrencyLimiter bounds simultaneous in-flight requests.
+      - TokenBucketRateLimiter bounds sustained requests-per-second so we stay
+        under the FMP plan limit even at high concurrency.
+    """
 
     def __init__(
         self,
         creds: FMPCredentials,
         *,
         max_concurrent: int = 5,
+        rate_per_sec: float = DEFAULT_RATE_PER_SEC,
+        burst: int = DEFAULT_BURST,
         timeout: float = 30.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._creds = creds
-        self._limiter = RateLimiter(max_concurrent)
+        self._concurrency = ConcurrencyLimiter(max_concurrent)
+        self._rate = TokenBucketRateLimiter(rate_per_sec=rate_per_sec, burst=burst)
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout)
 
@@ -215,7 +233,7 @@ class FMPClient:
         url = f"{self._creds.base_url}/{path.lstrip('/')}"
 
         async def op() -> httpx.Response:
-            async with self._limiter:
+            async with self._rate, self._concurrency:
                 return await self._client.get(url, params=params_with_key)
 
         try:

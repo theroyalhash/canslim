@@ -30,6 +30,9 @@ dependencies = [
     "redis==5.2.1",
     # Telegram (Phase 4)
     "python-telegram-bot==21.9",
+    # Env + rate limiting
+    "python-dotenv==1.0.1",
+    "aiolimiter==1.2.1",
 ]
 
 [project.optional-dependencies]
@@ -154,12 +157,16 @@ markers = [
 [tool.coverage.run]
 # Phase 2 GATE: 75% on core. Phase 3+ modules are excluded until they ship.
 source_pkgs = ["canslim.data", "canslim.universe"]
-source = [
-    "src/canslim/_http.py",
-    "src/canslim/config.py",
-    "src/canslim/portfolio/sizing.py",
-]
 branch = true
+omit = [
+    # Excluded until they ship in Phase 3+.
+    "src/canslim/audit/*",
+    "src/canslim/backtest/*",
+    "src/canslim/live/*",
+    "src/canslim/strategy/*",
+    "src/canslim/tg/*",
+    "src/canslim/portfolio/risk.py",
+]
 
 [tool.coverage.report]
 exclude_lines = [

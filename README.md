@@ -110,6 +110,57 @@ symbol eligible at bar_date d  iff  active
 This fixes the v1 mistake of using only `status=active`, which leaked ~0.4
 Calmar of survivorship bias.
 
+### Universe build vs PIT predicates (post Bug 7 fix)
+
+Numeric filters — `min_market_cap`, `min_price`, `min_dollar_volume`,
+`min_avg_shares` — used to live in `build_universe`. They were silently
+dropping truly-delisted tickers, since FMP reports `marketCap = 0` for those
+after delisting, and the static $300M floor excluded them. PIT mcap on a
+historical bar_date is a different number entirely.
+
+Fix:
+
+  - `build_universe` only applies non-numeric, mechanical filters:
+    `exchange`, `asset_class == us_equity`, `not ETF/REIT/ADR/SPAC`, junk-
+    security exclusion (`security_filter.classify_security`).
+  - Numeric mcap/price/volume gating moves into the Phase 3 backtest engine,
+    computed PIT from cached bars + fundamentals on each `bar_date`.
+  - The Phase 2 GATE "n_truly_delisted ≥ 500" is checked by a separate
+    script, `scripts/verify_universe.py`, which counts symbols with
+    `last_bar_date < end_date - 30 days` after `sync_bars` populates the
+    bars cache.
+
+### Junk-security classifier (`security_filter`)
+
+Alpaca and FMP return SPAC units (AACQU), warrants (X.W), rights (X.R),
+preferred shares (BAC-PA, ACGLP), depositary shares, and floating-rate notes
+in the same `/v2/assets` and `/stable/profile` responses as common stock.
+The CAN SLIM universe is common stock only.
+
+`canslim.universe.security_filter` rejects these with three signal layers:
+
+  1. FMP `securityType` / `assetSubType` if present and non-common.
+  2. Symbol pattern: trailing-letter and dotted/dashed conventions.
+  3. Name keyword: Unit / Warrant / Right / Depositary / Preferred /
+     Floating Rate / Subordinated / Debenture / Capital Trust / SPAC.
+
+Low market cap and `isActivelyTrading=false` are deliberately NOT signals —
+they produce too many false positives on legitimate small-caps and recently-
+halted common stock.
+
+### Rate limiting + retries (`canslim._http`)
+
+For FMP Starter (300 req/min) and Alpaca (200 req/min) we stack two guards:
+
+  - `ConcurrencyLimiter` caps simultaneous in-flight requests (was the only
+    guard before; misnamed as a rate limiter, fixed in Bug 3).
+  - `TokenBucketRateLimiter` caps sustained requests-per-second with a burst
+    capacity, backed by `aiolimiter`.
+
+On HTTP 429 we honour the `Retry-After` header when present (capped at 120s);
+otherwise fall back to exponential backoff + jitter. Tunable via env:
+`FMP_RATE_PER_SEC` (default 4), `FMP_BURST` (default 8).
+
 ### Point-in-Time (PIT) anchoring (v1 lesson)
 
 Fundamentals (income statements, key metrics) are PIT-correct **only when
@@ -120,20 +171,29 @@ Hypothesis property tests in `tests/test_fundamentals_pit.py`.
 
 ### Bootstrap scripts
 
-Run on the VPS after `.env` is in place:
+The scripts autoload `.env` from the repo root — no `set -a; source .env`
+needed. Cron and systemd run them directly.
 
 ```bash
-# 1. Initial bars cache (one-time, can be parallelised)
+# 1. Build the survivorship-free universe parquet
+python -m scripts.build_universe \
+    --out data/universe/universe.parquet
+
+# 2. Bars cache (one-time backfill 2015..today; uses the universe symbols)
 python -m scripts.sync_bars \
     --start 2015-01-01 --end $(date +%F) \
     --symbols-file data/universe/symbols.txt
 
-# 2. Build the survivorship-free universe parquet
-python -m scripts.build_universe \
-    --out data/universe/universe.parquet
+# 3. Phase 2 GATE check: did we capture enough real delistings?
+python -m scripts.verify_universe \
+    --universe data/universe/universe.parquet \
+    --cache-dir data \
+    --end $(date +%F)
 ```
 
-Neither script accepts secrets via CLI — they read from env vars.
+Required env vars: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `FMP_API_KEY`.
+Optional: `ALPACA_TRADING_BASE` (default paper), `FMP_RATE_PER_SEC`,
+`FMP_BURST`. See `.env.example`.
 
 ## Operational rules
 
