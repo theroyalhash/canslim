@@ -15,9 +15,13 @@ documents the variables.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
+import structlog
 from dotenv import load_dotenv
+
+_progress_log = structlog.get_logger("scripts.progress")
 
 
 def _repo_root() -> Path:
@@ -62,3 +66,50 @@ def get_env_str(name: str, *, default: str) -> str:
     """Return env value as str, or `default` if unset/blank."""
     raw = os.environ.get(name)
     return raw if raw is not None and raw.strip() else default
+
+
+def compute_progress(
+    *,
+    n_done: int,
+    n_total: int,
+    n_err: int,
+    started_monotonic: float,
+    now_monotonic: float | None = None,
+) -> dict[str, float | int | None]:
+    """Compute progress fields from a monotonic-clock start.
+
+    Pure function; no logging, no side effects — used by `_log_progress` and
+    directly unit-tested.
+    """
+    now = now_monotonic if now_monotonic is not None else time.monotonic()
+    elapsed = max(0.0, now - started_monotonic)
+    rate = (n_done / elapsed) if elapsed > 0 else 0.0
+    remaining = max(0, n_total - n_done)
+    eta: float | None = remaining / rate if rate > 0 else None
+    return {
+        "n_done": n_done,
+        "n_total": n_total,
+        "n_err": n_err,
+        "elapsed_s": round(elapsed, 1),
+        "rate_per_sec": round(rate, 2),
+        "eta_s": round(eta, 1) if eta is not None else None,
+    }
+
+
+def _log_progress(
+    event: str,
+    n_done: int,
+    n_total: int,
+    n_err: int,
+    started_monotonic: float,
+) -> None:
+    """Emit a structured progress log line. Thin wrapper around `compute_progress`."""
+    _progress_log.info(
+        event,
+        **compute_progress(
+            n_done=n_done,
+            n_total=n_total,
+            n_err=n_err,
+            started_monotonic=started_monotonic,
+        ),
+    )

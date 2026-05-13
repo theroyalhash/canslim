@@ -11,6 +11,7 @@ from pytest_httpx import HTTPXMock
 from canslim._http import HTTPClientError
 from canslim.data.alpaca_client import (
     DATA_BASE_DEFAULT,
+    DATA_FEED_IEX,
     TRADING_BASE_DEFAULT,
     AlpacaClient,
     AlpacaCredentials,
@@ -174,6 +175,70 @@ async def test_get_bars_404_returns_empty(httpx_mock: HTTPXMock) -> None:
     async with AlpacaClient(_creds()) as c:
         page = await c.get_daily_bars_page("ZZZZ", start=date(2024, 1, 1), end=date(2024, 1, 5))
     assert page.bars == []
+
+
+@pytest.mark.asyncio
+async def test_feed_iex_sent_in_params(httpx_mock: HTTPXMock) -> None:
+    """Issue #7: when AlpacaCredentials.data_feed=iex, the URL params carry
+    feed=iex (not the hardcoded sip).
+    """
+    base = f"{DATA_BASE_DEFAULT}/stocks/AAPL/bars"
+    httpx_mock.add_response(
+        method="GET",
+        url=httpx.URL(
+            base,
+            params={
+                "timeframe": "1Day",
+                "start": "2024-01-01",
+                "end": "2024-01-31",
+                "adjustment": "split",
+                "limit": "10000",
+                "feed": "iex",
+            },
+        ),
+        json={"bars": [], "next_page_token": None},
+    )
+    creds = AlpacaCredentials(
+        api_key="K",
+        secret_key="S",  # noqa: S106 (test stub)
+        data_feed=DATA_FEED_IEX,  # already typed as DataFeed in module
+    )
+    async with AlpacaClient(creds, rate_per_sec=0.0) as c:
+        bars = await c.get_daily_bars("AAPL", start=date(2024, 1, 1), end=date(2024, 1, 31))
+    assert bars == []
+
+
+@pytest.mark.asyncio
+async def test_sip_403_yields_actionable_message(httpx_mock: HTTPXMock) -> None:
+    """Issue #7: when SIP returns 403 with 'subscription does not permit',
+    we surface a friendly hint mentioning the IEX / Algo Trader Plus options
+    instead of the raw error text.
+    """
+    base = f"{DATA_BASE_DEFAULT}/stocks/AAPL/bars"
+    httpx_mock.add_response(
+        method="GET",
+        url=httpx.URL(
+            base,
+            params={
+                "timeframe": "1Day",
+                "start": "2026-05-12",
+                "end": "2026-05-12",
+                "adjustment": "split",
+                "limit": "10000",
+                "feed": "sip",
+            },
+        ),
+        status_code=403,
+        json={"message": "subscription does not permit querying recent SIP data"},
+    )
+    async with AlpacaClient(_creds()) as c:
+        with pytest.raises(HTTPClientError) as exc:
+            await c.get_daily_bars_page("AAPL", start=date(2026, 5, 12), end=date(2026, 5, 12))
+    msg = str(exc.value).lower()
+    assert "sip" in msg
+    assert "iex" in msg
+    assert "algo trader plus" in msg
+    assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio

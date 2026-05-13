@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,7 @@ from canslim.universe.builder import (
 )
 from canslim.universe.security_filter import classify_security
 from scripts._bootstrap import (
+    _log_progress,
     get_env_int,
     get_env_str,
     load_env,
@@ -69,6 +71,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--out", type=Path, default=Path("data/universe/universe.parquet"))
     p.add_argument("--cache-dir", type=Path, default=Path("data"))
     p.add_argument("--fmp-concurrency", type=int, default=4)
+    p.add_argument(
+        "--progress-every",
+        type=int,
+        default=PROFILE_PROGRESS_EVERY,
+        help="Emit FMP profile progress log every N completed (default: 500).",
+    )
     return p.parse_args(argv)
 
 
@@ -95,23 +103,26 @@ async def _gather_profiles(
     symbols: list[str],
     profiles: dict[str, CompanyProfile],
     errors: dict[str, str],
+    *,
+    progress_every: int = PROFILE_PROGRESS_EVERY,
 ) -> None:
     """Run isolated profile fetches and accumulate into `profiles` / `errors`."""
     tasks = [_fetch_profile_isolated(client, s) for s in symbols]
     total = len(tasks)
+    started = time.monotonic()
     for completed, fut in enumerate(asyncio.as_completed(tasks), start=1):
         sym, prof, err = await fut
         if prof is not None:
             profiles[sym] = prof
         elif err is not None:
             errors[sym] = err
-        if completed % PROFILE_PROGRESS_EVERY == 0:
-            log.info(
-                "build_universe.profiles_progress",
-                completed=completed,
-                total=total,
-                n_ok=len(profiles),
+        if completed % progress_every == 0:
+            _log_progress(
+                "build_universe.profile_progress",
+                n_done=completed,
+                n_total=total,
                 n_err=len(errors),
+                started_monotonic=started,
             )
 
 
@@ -191,7 +202,13 @@ async def _amain(argv: list[str]) -> int:
         rate_per_sec=fmp_rate,
         burst=fmp_burst,
     ) as fmp:
-        await _gather_profiles(fmp, [a.symbol for a in assets], profiles, errors)
+        await _gather_profiles(
+            fmp,
+            [a.symbol for a in assets],
+            profiles,
+            errors,
+            progress_every=args.progress_every,
+        )
 
     n_empty = len(assets) - len(profiles) - len(errors)
     sample_errors = list(errors.items())[:EMPTY_PROFILE_LOG_SAMPLE]
