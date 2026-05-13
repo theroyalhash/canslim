@@ -4,6 +4,96 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR13: Phase 3 event-driven backtest engine
+
+Delivers the full Phase 3 stack: PIT-correct fundamentals snapshot, M/C/A/N/S/L/I
+gate evaluators, two production chart patterns (cup-with-handle + flat base) plus
+three stubs, a bar-by-bar engine with universe-alive indexing, an Alpaca-aligned
+cost model, IS / embargo / OOS split with warmup suppression, and a markdown GATE
+report. **Source size is ~3700 LOC — above the 3000-LOC split threshold;** an
+oversized atomic PR was chosen over a split per owner direction.
+
+### Added
+
+- `canslim.strategy.canon_view.CanonView` — typed read of `canon.yaml` so the
+  strategy and backtest paths never reach into a raw `dict[str, Any]`. canon.yaml
+  remains the single source of truth; any drift between the two is a bug in this
+  module, not in the YAML (per owner's PR13 RETRACT).
+- `canslim.data.fundamentals.as_of()` + `FundamentalsSnapshot` — PIT join across
+  the four FMP endpoints with `pit_estimated=False > True` tiebreak.
+  `quarterly_history()` and `annual_history()` helpers feed the C/A gates.
+- `canslim.strategy.market_state` — M-gate: SPY 200-SMA + rolling 25-day
+  Distribution Day count (canon `m_gate.*`). Engine consumes pre-computed columns
+  and slices by `bar_date` in O(1).
+- `canslim.strategy.rs_rating` — IBD weighted-return + cross-sectional percentile
+  rank, weekly recompute on Fridays. Weights match canon `l1_weights`.
+- `canslim.strategy.ad_rating` — IBD-style A/D ratio (up_vol / down_vol) over the
+  rolling 50-day window, with `+10.0` sentinel for `down=0` so downstream math
+  stays finite. Threshold from canon `i1_ad_min_ratio`.
+- `canslim.strategy.patterns` — cup-with-handle and flat-base detectors per
+  O'Neill canon + canon `n_gate.patterns.*` constraints; pivot = right-wall high
+  + $0.10 (canon `n2_pivot_buffer_pct` is applied at gate-evaluation time).
+  VCP / double-bottom / three-week-tight are stubs that log `pattern_stub_skipped`
+  and never fire.
+- `canslim.strategy.gates` — production C/A/N/S/L/I evaluators returning typed
+  `GateResult` (name + passed + reason + value). Reason codes are stable strings
+  so the audit report can aggregate failures.
+- `canslim.strategy.portfolio` — `Position`, `ClosedTrade`, `Portfolio`,
+  position-size and add-on-size helpers, blacklist cooldown after a hard stop.
+- `canslim.strategy.strategy` — entry composer + add-on planner (canon
+  `pyramiding.*`) + canon `e1..e5` exit hierarchy + regime-exit (e6) 3-session
+  closeout. `e7` earnings blackout is deferred (no PIT earnings calendar).
+- `canslim.backtest.cost` — commission + mcap-tiered slippage midpoint per side.
+  Fills happen at the **next bar's open** (canon-aligned with the spec).
+- `canslim.backtest.metrics` — Calmar, Sharpe, CAGR, MaxDD, trade win-rate.
+  `BacktestMetrics` dataclass is the report payload.
+- `canslim.backtest.data_prep` — SymbolBundle with universe-alive date set,
+  rolling dollar-volume / shares / A/D columns precomputed once at engine init.
+- `canslim.backtest.engine` — top-level event-driven loop; processes fills,
+  marks open positions, handles M-gate transitions, plans exits/add-ons/entries.
+- `canslim.backtest.engine_fills` + `engine_scan` — split out of `engine.py`
+  to keep each module under the 400-LOC project soft limit. `engine_scan` walks
+  cheap universe filters → RS lookup → pattern → fundamentals → full gates.
+- `scripts/run_backtest.py` — CLI runner with IS / embargo / OOS split.
+  Documents warmup_period (`WARMUP_TRADING_DAYS = 252`) and effective IS start
+  (~`start + 252 trading bars`); trades inside the warmup window are suppressed
+  so n_trades is not inflated by indicator-noise entries.
+- `canslim._typing_helpers.to_float` / `to_int` — small wrappers for the polars
+  `.item()` Union dance, keeping mypy --strict happy without sprinkling casts.
+
+### Constraints honoured
+
+- canon.yaml unchanged. All numeric thresholds (RS=85 entry, DD≥6 downtrend,
+  position=15%, slippage tiered, commission $0.0005/share) come from canon
+  via `CanonView`. A later canon-change PR can adjust thresholds without
+  touching strategy code.
+- Universe numeric filters (canon `universe.*`) applied PIT in the engine on
+  each bar via `passes_universe_numeric`. `min_market_cap_usd` is an honest
+  gap: we lack PIT mcap in the FMP Starter cache; `min_avg_daily_dollar_volume_50d_usd`
+  serves as a coarse proxy.
+- Effective IS signal start ≈ `is_start + 252 trading bars`. Entries before
+  that are blocked at the engine level (warmup suppression).
+- bar_date column name verified on disk as `bar_date` (per owner SPY confirmation).
+
+### Deferred to follow-up PRs (non-blocking)
+
+- Universe deduplication (Issue A, 68 duplicate symbols).
+- ETF leak through `is_etf=False` profiles (Issue B).
+- canon.yaml 107 → 84 parameter reconciliation (PR11 interstitial).
+- VCP / double-bottom / three-week-tight pattern implementations.
+- Earnings calendar PIT integration so `e7_earnings_blackout_exit_days` fires.
+- Sector-rank signal (`l3_gics_top_sectors`); `EntryContext.sector_top_ranked`
+  is currently `None`-passed at the engine layer.
+- `canon.yaml` typos: missing `e6_*` key between `e5_*` and `e7_*`; `i_gate.i2`
+  honest gap. Flagged for cleanup, not changed in PR13.
+
+### CI
+
+- ruff check + ruff format --check + mypy --strict + pytest all green locally.
+- 204 tests pass (89 of them new in `tests/test_pr13_*.py`).
+- `tests/test_smoke.py` trimmed: old stub-signature gate tests removed; the
+  new typed `EntryContext`-based gates have dedicated coverage.
+
 ## [Unreleased] — PR12.1: FMP Starter endpoint matrix (hotfix on PR12)
 
 VPS smoke against the merged PR12 surfaced HTTP 402 (`Premium Query

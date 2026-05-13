@@ -13,8 +13,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+
+import polars as pl
 
 from canslim.data.fmp_client import IncomeStatement, KeyMetric
+from canslim.data.fundamentals_cache import (
+    FundamentalsEndpoint,
+    parquet_path,
+)
 
 # Minimum row counts for PIT computations (book canon).
 MIN_ANNUAL_ROWS_FOR_3Y_CAGR = 4  # 4 points -> 3 year-over-year spans
@@ -177,11 +184,205 @@ def latest_roe(
 _ONE_DAY = timedelta(days=1)
 
 
+# -----------------------------------------------------------------------------
+# `as_of(symbol, bar_date)` snapshot — PIT join across all four endpoints.
+# -----------------------------------------------------------------------------
+#
+# Contract (committed in PR12 review):
+#   For each endpoint we filter rows where `accepted_date <= bar_date`, sort
+#   ascending by (period_end, accepted_date), and for each fiscal period keep
+#   the latest accepted row. When two rows have identical accepted_date we
+#   tiebreak `pit_estimated=False` over `pit_estimated=True` so a real filing
+#   wins over an estimated fallback.
+#
+# Returned shape: a flat dict with the most recent per-endpoint values, plus
+# per-endpoint `pit_estimated` flags so the caller can drop estimated facts
+# when desired.
+
+
+@dataclass(frozen=True, slots=True)
+class FundamentalsSnapshot:
+    """PIT-correct snapshot of all four fundamental endpoints at `bar_date`."""
+
+    symbol: str
+    bar_date: date
+    # Latest quarterly income facts (eps_diluted / revenue / net_income).
+    eps_q: float | None
+    eps_diluted_q: float | None
+    revenue_q: float | None
+    net_income_q: float | None
+    period_end_q: date | None
+    eps_q_pit_estimated: bool
+    # Latest annual income facts.
+    eps_a: float | None
+    revenue_a: float | None
+    period_end_a: date | None
+    eps_a_pit_estimated: bool
+    # Latest annual key-metrics (ROE etc.).
+    roe: float | None
+    debt_to_equity_km: float | None
+    return_on_assets_km: float | None
+    period_end_km: date | None
+    km_pit_estimated: bool
+    # Latest annual ratios.
+    debt_to_equity_r: float | None
+    current_ratio_r: float | None
+    gross_profit_margin_r: float | None
+    operating_profit_margin_r: float | None
+    net_profit_margin_r: float | None
+    period_end_r: date | None
+    ratios_pit_estimated: bool
+
+
+def _latest_per_period(
+    df: pl.DataFrame,
+) -> pl.DataFrame:
+    """Apply the latest-accepted-with-real-over-estimated tiebreak.
+
+    Sort by (period_end, accepted_date, pit_estimated). With
+    `pit_estimated=False` sorted first (False=0 < True=1), `keep='last'` on
+    unique(period_end) keeps the latest accepted; in the rare case where two
+    rows share the same accepted_date the False (real) row wins because it
+    sorts earlier and `keep='last'` happens to favour the later sort key.
+
+    Hold on — we want the latest accepted, and among ties prefer real over
+    estimated. So we sort by `accepted_date` ascending and `pit_estimated`
+    descending (estimated first), then `keep='last'` on `period_end` picks
+    the row with the most-recent accepted AND, on tie, the False row.
+    """
+    if df.is_empty():
+        return df
+    return (
+        df.sort(
+            ["period_end", "accepted_date", "pit_estimated"],
+            descending=[False, False, True],
+        )
+        .unique(subset=["period_end"], keep="last", maintain_order=True)
+        .sort("period_end")
+    )
+
+
+def _filter_pit(
+    df: pl.DataFrame,
+    *,
+    bar_date: date,
+) -> pl.DataFrame:
+    """Keep only rows with `accepted_date.date() <= bar_date`."""
+    if df.is_empty():
+        return df
+    cutoff = datetime.combine(bar_date, time.max, tzinfo=UTC)
+    return df.filter(pl.col("accepted_date") <= cutoff)
+
+
+def _load_endpoint_pit(
+    cache_dir: Path,
+    endpoint: FundamentalsEndpoint,
+    symbol: str,
+    bar_date: date,
+) -> pl.DataFrame:
+    """Load + PIT-filter + tiebreak for a single endpoint. Empty if absent."""
+    path = parquet_path(cache_dir, endpoint, symbol)
+    if not path.is_file():
+        return pl.DataFrame()
+    df = pl.read_parquet(path)
+    df = _filter_pit(df, bar_date=bar_date)
+    return _latest_per_period(df)
+
+
+def _last_or_none(df: pl.DataFrame, column: str) -> object:
+    if df.is_empty():
+        return None
+    return df.select(pl.col(column).last()).item()
+
+
+def as_of(
+    cache_dir: Path,
+    symbol: str,
+    *,
+    bar_date: date,
+) -> FundamentalsSnapshot:
+    """PIT snapshot of `symbol` across all four endpoints at `bar_date`.
+
+    Returns a `FundamentalsSnapshot` with the latest accepted facts per
+    endpoint. Fields are None when the underlying endpoint has no row
+    eligible at `bar_date`. The `*_pit_estimated` flags surface the
+    estimated-fallback rows for callers that want to drop them.
+    """
+    iq = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.INCOME_QUARTER, symbol, bar_date)
+    ia = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.INCOME_ANNUAL, symbol, bar_date)
+    km = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.KEY_METRICS_ANNUAL, symbol, bar_date)
+    rt = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.RATIOS_ANNUAL, symbol, bar_date)
+
+    return FundamentalsSnapshot(
+        symbol=symbol.upper(),
+        bar_date=bar_date,
+        eps_q=_last_or_none(iq, "eps"),  # type: ignore[arg-type]
+        eps_diluted_q=_last_or_none(iq, "eps_diluted"),  # type: ignore[arg-type]
+        revenue_q=_last_or_none(iq, "revenue"),  # type: ignore[arg-type]
+        net_income_q=_last_or_none(iq, "net_income"),  # type: ignore[arg-type]
+        period_end_q=_last_or_none(iq, "period_end"),  # type: ignore[arg-type]
+        eps_q_pit_estimated=bool(_last_or_none(iq, "pit_estimated") or False),
+        eps_a=_last_or_none(ia, "eps"),  # type: ignore[arg-type]
+        revenue_a=_last_or_none(ia, "revenue"),  # type: ignore[arg-type]
+        period_end_a=_last_or_none(ia, "period_end"),  # type: ignore[arg-type]
+        eps_a_pit_estimated=bool(_last_or_none(ia, "pit_estimated") or False),
+        roe=_last_or_none(km, "roe"),  # type: ignore[arg-type]
+        debt_to_equity_km=_last_or_none(km, "debt_to_equity"),  # type: ignore[arg-type]
+        return_on_assets_km=_last_or_none(km, "return_on_assets"),  # type: ignore[arg-type]
+        period_end_km=_last_or_none(km, "period_end"),  # type: ignore[arg-type]
+        km_pit_estimated=bool(_last_or_none(km, "pit_estimated") or False),
+        debt_to_equity_r=_last_or_none(rt, "debt_to_equity"),  # type: ignore[arg-type]
+        current_ratio_r=_last_or_none(rt, "current_ratio"),  # type: ignore[arg-type]
+        gross_profit_margin_r=_last_or_none(rt, "gross_profit_margin"),  # type: ignore[arg-type]
+        operating_profit_margin_r=_last_or_none(rt, "operating_profit_margin"),  # type: ignore[arg-type]
+        net_profit_margin_r=_last_or_none(rt, "net_profit_margin"),  # type: ignore[arg-type]
+        period_end_r=_last_or_none(rt, "period_end"),  # type: ignore[arg-type]
+        ratios_pit_estimated=bool(_last_or_none(rt, "pit_estimated") or False),
+    )
+
+
+def quarterly_history(
+    cache_dir: Path,
+    symbol: str,
+    *,
+    bar_date: date,
+    n: int = 8,
+) -> pl.DataFrame:
+    """PIT-eligible quarterly income history (latest `n` periods).
+
+    Used by the C-gate which needs both the latest quarter and the
+    prior-year quarter for YoY math. Returns rows sorted by `period_end`
+    ascending; empty frame when no eligible history.
+    """
+    df = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.INCOME_QUARTER, symbol, bar_date)
+    if df.is_empty():
+        return df
+    return df.tail(n)
+
+
+def annual_history(
+    cache_dir: Path,
+    symbol: str,
+    *,
+    bar_date: date,
+    n: int = 5,
+) -> pl.DataFrame:
+    """PIT-eligible annual income history (latest `n` fiscal years)."""
+    df = _load_endpoint_pit(cache_dir, FundamentalsEndpoint.INCOME_ANNUAL, symbol, bar_date)
+    if df.is_empty():
+        return df
+    return df.tail(n)
+
+
 __all__ = [
     "EPSPoint",
+    "FundamentalsSnapshot",
     "annual_eps_cagr_3y",
+    "annual_history",
+    "as_of",
     "latest_roe",
     "quarterly_eps_yoy",
+    "quarterly_history",
     "quarterly_yoy_acceleration",
     "ttm_eps_yoy",
 ]

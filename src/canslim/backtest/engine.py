@@ -1,32 +1,341 @@
-"""Event-driven backtest engine (Phase 3 implements, prefer single file)."""
+"""Event-driven backtest engine — top-level orchestrator.
+
+Single-pass bar-by-bar loop over a date range:
+
+  1. Process pending fills from the prior bar at today's open.
+  2. Mark every open position to today's close.
+  3. Compute M-gate state from SPY; transition into/out of regime exit.
+  4. If past warmup: refresh weekly RS table on Fridays; plan exits,
+     add-ons, and entries.
+  5. Queue orders to fill at the NEXT bar's open.
+
+Warmup window: 252 trading bars covers the 200-SMA and the 12-month RS
+lookback. The engine iterates from `start_date` but suppresses entry
+signals until `start_date + 252 trading bars`. Trades opened inside
+warmup would not have stable indicators.
+
+Universe membership at bar_date is determined by the symbol's bars
+cache: a symbol is alive at `bar_date` iff its parquet contains a row
+for that date. We index those dates into a set per symbol at engine
+init for O(1) lookups.
+
+This file is the top-level driver. Heavy machinery lives in:
+  * `engine_fills.py` \u2014 cost-aware fill execution
+  * `engine_scan.py`  \u2014 cheap-then-expensive candidate gate pipeline
+  * `data_prep.py`    \u2014 universe-alive index + rolling indicator series
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
+
+import polars as pl
+
+from canslim._typing_helpers import to_float
+from canslim.backtest.data_prep import (
+    SymbolBundle,
+    alive_symbols_on,
+    closes_by_symbol,
+    latest_row_at,
+    prepare_symbol,
+    slice_to_date,
+)
+from canslim.backtest.engine_fills import fill_pending
+from canslim.backtest.engine_scan import scan_candidates
+from canslim.data.bars import load_bars
+from canslim.strategy.canon_view import CanonView
+from canslim.strategy.market_state import compute_market_state, snapshot_for
+from canslim.strategy.portfolio import Portfolio
+from canslim.strategy.rs_rating import (
+    RSTable,
+    compute_rs_table,
+    should_recompute,
+)
+from canslim.strategy.strategy import (
+    AddOnOrder,
+    EntryOrder,
+    ExitOrder,
+    plan_addons,
+    plan_entries,
+    plan_exits,
+    plan_regime_exit,
+    update_position_tracking,
+)
+
+logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
-class BacktestConfig:
-    """Backtest configuration."""
+SPY_SYMBOL = "SPY"
+WARMUP_TRADING_DAYS = 252  # max(SMA200, RS 252m) for stable indicators
+REGIME_EXIT_SESSIONS = 3
 
-    start: date
-    end: date
+
+@dataclass(slots=True)
+class EngineConfig:
+    """Run-level configuration."""
+
+    cache_dir: Path
+    start_date: date
+    end_date: date
     starting_equity: float
-    canon_path: str
+    canon: CanonView
+    symbols: list[str]
 
 
-@dataclass(frozen=True, slots=True)
-class BacktestResult:
-    """Top-level backtest result."""
+@dataclass(slots=True)
+class EngineState:
+    """Mutable per-bar state retained across the loop."""
 
-    calmar: float
-    sharpe: float
-    max_drawdown: float
-    n_trades: int
+    portfolio: Portfolio
+    pending_entries: list[EntryOrder] = field(default_factory=list)
+    pending_addons: list[AddOnOrder] = field(default_factory=list)
+    pending_exits: list[ExitOrder] = field(default_factory=list)
+    equity_curve: list[tuple[date, float]] = field(default_factory=list)
+    regime_exit_session: int = 0
+    regime_was_open: bool = True
+    last_rs_date: date | None = None
+    rs_table: RSTable = field(
+        default_factory=lambda: RSTable(bar_date=date.today(), rs_by_symbol={})
+    )
+    audit_lines: list[str] = field(default_factory=list)
 
 
-def run_backtest(config: BacktestConfig) -> BacktestResult:
-    """Run a single-pass event-driven backtest."""
-    _ = config
-    raise NotImplementedError("Phase 3")
+# ---------------------------------------------------------------------------
+# Top-level driver
+# ---------------------------------------------------------------------------
+
+
+def run_engine(
+    config: EngineConfig,
+) -> tuple[Portfolio, list[tuple[date, float]], list[str]]:
+    """Run the engine end-to-end. Returns (portfolio, equity_curve, audit)."""
+    spy_state = _load_spy_market_state(config)
+    bundles = _load_universe_bundles(config)
+    trading_dates, effective_start = _build_calendar(spy_state, config)
+
+    state = EngineState(
+        portfolio=Portfolio(starting_cash=config.starting_equity, cash=config.starting_equity)
+    )
+    state.audit_lines.append(
+        f"engine_start dates={trading_dates[0]}..{trading_dates[-1]} "
+        f"n_bars={len(trading_dates)} effective_signal_start={effective_start} "
+        f"warmup_bars={WARMUP_TRADING_DAYS} n_symbols={len(bundles)}"
+    )
+
+    closes_map = closes_by_symbol(bundles)
+    for bar_date in trading_dates:
+        _step(
+            bar_date=bar_date,
+            config=config,
+            state=state,
+            bundles=bundles,
+            spy_state=spy_state,
+            closes_map=closes_map,
+            effective_start=effective_start,
+        )
+
+    state.audit_lines.append(
+        f"engine_end equity={state.portfolio.equity():.2f} "
+        f"n_open={state.portfolio.n_open()} "
+        f"n_closed={len(state.portfolio.closed_trades)}"
+    )
+    return state.portfolio, state.equity_curve, state.audit_lines
+
+
+# ---------------------------------------------------------------------------
+# Init helpers
+# ---------------------------------------------------------------------------
+
+
+def _load_spy_market_state(config: EngineConfig) -> pl.DataFrame:
+    spy_bars = load_bars(config.cache_dir, SPY_SYMBOL)
+    if spy_bars.is_empty():
+        raise RuntimeError("SPY bars cache empty: cannot compute M-gate")
+    return compute_market_state(
+        spy_bars,
+        sma_period=config.canon.m.spy_sma_period,
+        dd_drop_threshold=config.canon.m.dd_min_drop,
+        dd_window=config.canon.m.dd_window_days,
+        dd_max_for_pass=config.canon.m.dd_threshold,
+    )
+
+
+def _load_universe_bundles(config: EngineConfig) -> dict[str, SymbolBundle]:
+    bundles: dict[str, SymbolBundle] = {}
+    for sym in config.symbols:
+        if sym.upper() == SPY_SYMBOL:
+            continue
+        bundle = prepare_symbol(
+            config.cache_dir,
+            sym,
+            ad_window=config.canon.i.ad_window_days,
+            ad_min_ratio=config.canon.i.ad_min_ratio,
+        )
+        if bundle is not None:
+            bundles[sym.upper()] = bundle
+    if not bundles:
+        raise RuntimeError("No symbol bars loaded \u2014 universe is empty")
+    return bundles
+
+
+def _build_calendar(spy_state: pl.DataFrame, config: EngineConfig) -> tuple[list[date], date]:
+    trading_dates: list[date] = spy_state.filter(
+        (pl.col("bar_date") >= config.start_date) & (pl.col("bar_date") <= config.end_date)
+    )["bar_date"].to_list()
+    if not trading_dates:
+        raise RuntimeError("No SPY trading dates in requested window")
+    effective_start = (
+        trading_dates[WARMUP_TRADING_DAYS]
+        if len(trading_dates) > WARMUP_TRADING_DAYS
+        else config.end_date
+    )
+    return trading_dates, effective_start
+
+
+# ---------------------------------------------------------------------------
+# Per-bar step
+# ---------------------------------------------------------------------------
+
+
+def _step(
+    *,
+    bar_date: date,
+    config: EngineConfig,
+    state: EngineState,
+    bundles: dict[str, SymbolBundle],
+    spy_state: pl.DataFrame,
+    closes_map: dict[str, pl.DataFrame],
+    effective_start: date,
+) -> None:
+    """Execute one trading-day iteration of the engine loop."""
+    # A. Process pending orders from the prior bar at today's open price.
+    fill_pending(bar_date=bar_date, state=state, bundles=bundles, canon=config.canon)
+
+    # B. Mark-to-market open positions on today's close.
+    for sym, pos in list(state.portfolio.positions.items()):
+        row = latest_row_at(bundles[sym], bar_date) if sym in bundles else None
+        if row is None:
+            continue
+        close = to_float(row["close"])
+        update_position_tracking(pos, close)
+
+    # C. M-gate.
+    m_snap = snapshot_for(spy_state, bar_date)
+    if m_snap is None:
+        return
+
+    regime_open_now = m_snap.allow_new_entries
+    state.portfolio.remove_expired_blacklist(bar_date)
+    _handle_regime_transition(regime_open_now=regime_open_now, state=state, bar_date=bar_date)
+
+    # D. Record equity curve for metrics.
+    state.equity_curve.append((bar_date, state.portfolio.equity()))
+
+    # E. Suppress all signal logic during warmup.
+    if bar_date < effective_start:
+        return
+
+    # F. Plan exits first.
+    exits = plan_exits(
+        portfolio=state.portfolio,
+        bar_date=bar_date,
+        bars_by_symbol={
+            sym: slice_to_date(bundles[sym], bar_date)
+            for sym in state.portfolio.positions
+            if sym in bundles
+        },
+        canon=config.canon,
+    )
+    state.pending_exits.extend(exits)
+
+    if not regime_open_now:
+        return
+
+    # G. RS table refresh (weekly).
+    if should_recompute(state.last_rs_date, bar_date):
+        alive = alive_symbols_on(bundles, bar_date)
+        rs_input = {sym: closes_map[sym] for sym in alive if sym in closes_map}
+        state.rs_table = compute_rs_table(
+            rs_input,
+            bar_date,
+            w3m=config.canon.l_.weight_3m,
+            w6m=config.canon.l_.weight_6m,
+            w9m=config.canon.l_.weight_9m,
+            w12m=config.canon.l_.weight_12m,
+        )
+        state.last_rs_date = bar_date
+
+    # H. Plan add-ons for open positions.
+    addons = plan_addons(
+        portfolio=state.portfolio,
+        bar_date=bar_date,
+        bars_by_symbol={
+            sym: slice_to_date(bundles[sym], bar_date)
+            for sym in state.portfolio.positions
+            if sym in bundles
+        },
+        equity_usd=state.portfolio.equity(),
+        canon=config.canon,
+    )
+    state.pending_addons.extend(addons)
+
+    # I. Scan for entries (cheap-then-expensive gate pipeline).
+    if state.portfolio.can_open(config.canon.sizing.max_open_positions):
+        candidates = scan_candidates(
+            bar_date=bar_date,
+            cache_dir=config.cache_dir,
+            canon=config.canon,
+            portfolio=state.portfolio,
+            bundles=bundles,
+            rs_table=state.rs_table,
+        )
+        entries = plan_entries(
+            portfolio=state.portfolio,
+            eligible=candidates,
+            bar_date=bar_date,
+            equity_usd=state.portfolio.equity(),
+            canon=config.canon,
+        )
+        state.pending_entries.extend(entries)
+
+
+# ---------------------------------------------------------------------------
+# Regime transition (e6)
+# ---------------------------------------------------------------------------
+
+
+def _handle_regime_transition(
+    *,
+    regime_open_now: bool,
+    state: EngineState,
+    bar_date: date,
+) -> None:
+    """Flip the regime flag and plan the 3-session exit when regime closes."""
+    if state.regime_was_open and not regime_open_now:
+        state.portfolio.regime_open_for_entries = False
+        state.regime_exit_session = 0
+    if not regime_open_now and state.regime_exit_session < REGIME_EXIT_SESSIONS:
+        regime_exits = plan_regime_exit(
+            portfolio=state.portfolio,
+            bar_date=bar_date,
+            session_index=state.regime_exit_session,
+        )
+        state.pending_exits.extend(regime_exits)
+        state.regime_exit_session += 1
+    if regime_open_now and not state.regime_was_open:
+        state.portfolio.regime_open_for_entries = True
+        state.regime_exit_session = 0
+    state.regime_was_open = regime_open_now
+
+
+__all__ = [
+    "REGIME_EXIT_SESSIONS",
+    "SPY_SYMBOL",
+    "WARMUP_TRADING_DAYS",
+    "EngineConfig",
+    "EngineState",
+    "run_engine",
+]
