@@ -1,25 +1,29 @@
 """Sync FMP fundamentals into per-endpoint parquet caches.
 
-Endpoints synced (PR12 scope):
-  - /stable/income-statement (quarter, limit=40)
-  - /stable/income-statement (annual, limit=10)
-  - /stable/key-metrics      (quarter, limit=40)
-  - /stable/ratios           (quarter, limit=40)
+Endpoints synced (FMP Starter $29/mo verified):
+  - /stable/income-statement (quarter, limit=40)   200 OK
+  - /stable/income-statement (annual,  limit=10)   200 OK
+  - /stable/key-metrics      (annual,  limit=10)   200 OK
+  - /stable/ratios           (annual,  limit=10)   200 OK
 
-Earnings-calendar is intentionally out of PR12. Bulk historical calendar
-already lives in `data/earnings.py` (PR2); a per-symbol forward fetcher
-will land alongside live order management in Phase 5.
+NOT synced on Starter (`?period=quarter` returns 402 Premium Query
+Parameter on key-metrics and ratios). When/if we upgrade the plan, the
+quarter variants come back as separate FundamentalsEndpoint members.
 
-Storage layout (per-endpoint, see canslim.data.fundamentals_cache):
+Earnings-calendar stays out of scope. Bulk historical calendar already
+lives in `data/earnings.py` (PR2); a per-symbol forward fetcher will
+land alongside live order management in Phase 5.
+
+Storage layout (see canslim.data.fundamentals_cache):
   data/fundamentals/income_quarter/{SYMBOL}.parquet
   data/fundamentals/income_annual/{SYMBOL}.parquet
-  data/fundamentals/key_metrics_quarter/{SYMBOL}.parquet
-  data/fundamentals/ratios_quarter/{SYMBOL}.parquet
+  data/fundamentals/key_metrics_annual/{SYMBOL}.parquet
+  data/fundamentals/ratios_annual/{SYMBOL}.parquet
 
 Refresh: full-history fetch + union/dedup on
 (symbol, period_end, period_type, accepted_date). Restatements preserved
-as separate rows. See module docstring of `fundamentals_cache` for the
-PIT semantics.
+as separate rows. See module docstring of `fundamentals_cache` for PIT
+semantics.
 
 Usage:
   python -m scripts.sync_fundamentals \\
@@ -35,9 +39,11 @@ import argparse
 import asyncio
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import polars as pl
 import structlog
 
 from canslim.data.fmp_client import FMPClient, FMPCredentials
@@ -84,88 +90,108 @@ def _resolve_symbols(args: argparse.Namespace) -> list[str]:
     return [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
 
 
+# Endpoint plan: (FundamentalsEndpoint, async-fetcher-builder). The fetcher
+# returns the parquet frame ready for sync_endpoint_frame. Keeping this as
+# a list makes 402 graceful skip a single-task try/except instead of one
+# giant function with four nested error blocks.
+async def _fetch_income_quarter(
+    client: FMPClient, symbol: str, fetched_at: datetime
+) -> pl.DataFrame:
+    data = await client.income_statement(symbol, period="quarter", limit=ENDPOINT_QUARTER_LIMIT)
+    return income_rows_to_frame(
+        income_to_rows(
+            data,
+            endpoint=FundamentalsEndpoint.INCOME_QUARTER,
+            fetched_at=fetched_at,
+        )
+    )
+
+
+async def _fetch_income_annual(
+    client: FMPClient, symbol: str, fetched_at: datetime
+) -> pl.DataFrame:
+    data = await client.income_statement(symbol, period="annual", limit=ENDPOINT_ANNUAL_LIMIT)
+    return income_rows_to_frame(
+        income_to_rows(
+            data,
+            endpoint=FundamentalsEndpoint.INCOME_ANNUAL,
+            fetched_at=fetched_at,
+        )
+    )
+
+
+async def _fetch_key_metrics_annual(
+    client: FMPClient, symbol: str, fetched_at: datetime
+) -> pl.DataFrame:
+    data = await client.key_metrics(symbol, period="annual", limit=ENDPOINT_ANNUAL_LIMIT)
+    return metrics_rows_to_frame(
+        metrics_to_rows(
+            data,
+            endpoint=FundamentalsEndpoint.KEY_METRICS_ANNUAL,
+            fetched_at=fetched_at,
+        )
+    )
+
+
+async def _fetch_ratios_annual(
+    client: FMPClient, symbol: str, fetched_at: datetime
+) -> pl.DataFrame:
+    data = await client.ratios(symbol, period="annual", limit=ENDPOINT_ANNUAL_LIMIT)
+    return metrics_rows_to_frame(
+        metrics_to_rows(
+            data,
+            endpoint=FundamentalsEndpoint.RATIOS_ANNUAL,
+            fetched_at=fetched_at,
+        )
+    )
+
+
+EndpointFetcher = Callable[[FMPClient, str, datetime], Awaitable[pl.DataFrame]]
+ENDPOINT_PLAN: tuple[tuple[FundamentalsEndpoint, EndpointFetcher], ...] = (
+    (FundamentalsEndpoint.INCOME_QUARTER, _fetch_income_quarter),
+    (FundamentalsEndpoint.INCOME_ANNUAL, _fetch_income_annual),
+    (FundamentalsEndpoint.KEY_METRICS_ANNUAL, _fetch_key_metrics_annual),
+    (FundamentalsEndpoint.RATIOS_ANNUAL, _fetch_ratios_annual),
+)
+
+
+async def _sync_one_endpoint(
+    client: FMPClient,
+    cache_dir: Path,
+    symbol: str,
+    fetched_at: datetime,
+    endpoint: FundamentalsEndpoint,
+    fetcher: EndpointFetcher,
+) -> tuple[FundamentalsEndpoint, int, str | None]:
+    """Fetch + merge a single endpoint for `symbol`. Captures any error so
+    other endpoints of the same symbol continue (e.g. quarter key-metrics
+    returns 402 on Starter but income endpoints still need to land)."""
+    try:
+        frame = await fetcher(client, symbol, fetched_at)
+        _, _, n_added = sync_endpoint_frame(cache_dir, endpoint, symbol, frame)
+        return endpoint, n_added, None
+    except Exception as e:
+        return endpoint, 0, f"{type(e).__name__}: {e}"
+
+
 async def _sync_one_symbol(
     client: FMPClient,
     cache_dir: Path,
     symbol: str,
     fetched_at: datetime,
-) -> tuple[str, dict[str, int], str | None]:
-    """Fetch the four endpoints for `symbol` and merge them into the cache.
-
-    Returns `(symbol, {endpoint: n_added}, error_str_or_None)`. Wrapped in
-    try/except so a single-symbol failure does not kill the gather pool
-    (same pattern as sync_bars._sync_one_isolated).
-    """
-    try:
-        added: dict[str, int] = {}
-
-        # 1) income-statement quarter
-        q_income = await client.income_statement(
-            symbol, period="quarter", limit=ENDPOINT_QUARTER_LIMIT
+) -> tuple[str, dict[str, int], dict[str, str]]:
+    """Sync all endpoints for `symbol` independently and aggregate results."""
+    added: dict[str, int] = {}
+    errors: dict[str, str] = {}
+    for endpoint, fetcher in ENDPOINT_PLAN:
+        ep, n_added, err = await _sync_one_endpoint(
+            client, cache_dir, symbol, fetched_at, endpoint, fetcher
         )
-        rows = income_to_rows(
-            q_income,
-            endpoint=FundamentalsEndpoint.INCOME_QUARTER,
-            fetched_at=fetched_at,
-        )
-        _, _, n_added = sync_endpoint_frame(
-            cache_dir,
-            FundamentalsEndpoint.INCOME_QUARTER,
-            symbol,
-            income_rows_to_frame(rows),
-        )
-        added[FundamentalsEndpoint.INCOME_QUARTER.value] = n_added
-
-        # 2) income-statement annual
-        a_income = await client.income_statement(
-            symbol, period="annual", limit=ENDPOINT_ANNUAL_LIMIT
-        )
-        rows = income_to_rows(
-            a_income,
-            endpoint=FundamentalsEndpoint.INCOME_ANNUAL,
-            fetched_at=fetched_at,
-        )
-        _, _, n_added = sync_endpoint_frame(
-            cache_dir,
-            FundamentalsEndpoint.INCOME_ANNUAL,
-            symbol,
-            income_rows_to_frame(rows),
-        )
-        added[FundamentalsEndpoint.INCOME_ANNUAL.value] = n_added
-
-        # 3) key-metrics quarter
-        q_metrics = await client.key_metrics(symbol, period="quarter", limit=ENDPOINT_QUARTER_LIMIT)
-        mrows = metrics_to_rows(
-            q_metrics,
-            endpoint=FundamentalsEndpoint.KEY_METRICS_QUARTER,
-            fetched_at=fetched_at,
-        )
-        _, _, n_added = sync_endpoint_frame(
-            cache_dir,
-            FundamentalsEndpoint.KEY_METRICS_QUARTER,
-            symbol,
-            metrics_rows_to_frame(mrows),
-        )
-        added[FundamentalsEndpoint.KEY_METRICS_QUARTER.value] = n_added
-
-        # 4) ratios quarter
-        q_ratios = await client.ratios(symbol, period="quarter", limit=ENDPOINT_QUARTER_LIMIT)
-        rrows = metrics_to_rows(
-            q_ratios,
-            endpoint=FundamentalsEndpoint.RATIOS_QUARTER,
-            fetched_at=fetched_at,
-        )
-        _, _, n_added = sync_endpoint_frame(
-            cache_dir,
-            FundamentalsEndpoint.RATIOS_QUARTER,
-            symbol,
-            metrics_rows_to_frame(rrows),
-        )
-        added[FundamentalsEndpoint.RATIOS_QUARTER.value] = n_added
-
-        return symbol, added, None
-    except Exception as e:  # we isolate per-symbol failures
-        return symbol, {}, f"{type(e).__name__}: {e}"
+        if err is not None:
+            errors[ep.value] = err
+        else:
+            added[ep.value] = n_added
+    return symbol, added, errors
 
 
 async def _amain(argv: list[str]) -> int:
@@ -189,15 +215,18 @@ async def _amain(argv: list[str]) -> int:
         fmp_burst=fmp_burst,
         concurrency=args.concurrency,
         progress_every=args.progress_every,
+        endpoints=[e.value for e, _ in ENDPOINT_PLAN],
     )
 
     creds = FMPCredentials(api_key=fmp_key)
     fetched_at = datetime.now(tz=UTC)
     started = time.monotonic()
 
+    n_symbols_fully_ok = 0
+    n_symbols_partial = 0
+    n_symbols_fully_failed = 0
     total_added = 0
-    n_ok = 0
-    n_err = 0
+    endpoint_errors: dict[str, int] = {e.value: 0 for e, _ in ENDPOINT_PLAN}
     n_done = 0
     total = len(symbols)
 
@@ -209,32 +238,51 @@ async def _amain(argv: list[str]) -> int:
     ) as client:
         tasks = [_sync_one_symbol(client, args.cache_dir, s, fetched_at) for s in symbols]
         for fut in asyncio.as_completed(tasks):
-            sym, added, err = await fut
+            sym, added, errors = await fut
             n_done += 1
-            if err is not None:
-                n_err += 1
-                log.warning("sync_fundamentals.error", symbol=sym, err=err)
+            if added and not errors:
+                n_symbols_fully_ok += 1
+            elif added and errors:
+                n_symbols_partial += 1
+                for ep_name, err in errors.items():
+                    endpoint_errors[ep_name] += 1
+                    log.warning(
+                        "sync_fundamentals.endpoint_error",
+                        symbol=sym,
+                        endpoint=ep_name,
+                        err=err,
+                    )
             else:
-                n_ok += 1
-                total_added += sum(added.values())
+                n_symbols_fully_failed += 1
+                for ep_name, err in errors.items():
+                    endpoint_errors[ep_name] += 1
+                    log.warning(
+                        "sync_fundamentals.endpoint_error",
+                        symbol=sym,
+                        endpoint=ep_name,
+                        err=err,
+                    )
+            total_added += sum(added.values())
             if n_done % args.progress_every == 0:
                 _log_progress(
                     "sync_fundamentals.progress",
                     n_done=n_done,
                     n_total=total,
-                    n_err=n_err,
+                    n_err=n_symbols_fully_failed,
                     started_monotonic=started,
                 )
 
     elapsed = time.monotonic() - started
     log.info(
         "sync_fundamentals.done",
-        n_ok=n_ok,
-        n_err=n_err,
+        n_symbols_fully_ok=n_symbols_fully_ok,
+        n_symbols_partial=n_symbols_partial,
+        n_symbols_fully_failed=n_symbols_fully_failed,
+        endpoint_error_counts=endpoint_errors,
         total_rows_added=total_added,
         elapsed_s=round(elapsed, 1),
     )
-    return 0 if n_err == 0 else 1
+    return 0 if n_symbols_fully_failed == 0 else 1
 
 
 def main(argv: list[str] | None = None) -> int:
