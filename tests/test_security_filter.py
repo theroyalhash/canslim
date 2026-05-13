@@ -206,7 +206,23 @@ def test_property_unit_suffix_always_rejected(symbol: str) -> None:
 def test_cusip_and_cvr_placeholders_rejected(symbol: str, name: str) -> None:
     cls = classify_security(symbol=symbol, name=name)
     assert not cls.is_common_stock
-    assert cls.reason.startswith("symbol.")
+    # All observed placeholders contain digits and are caught by the
+    # contains_digit predicate (the more specific token-substring check
+    # was removed to avoid false positives on real 3-letter tickers like
+    # ESC = Emeritus Corp).
+    assert cls.reason == "symbol.contains_digit"
+
+
+def test_short_letter_only_tokens_pass() -> None:
+    """Regression: short letter-only tokens like ESC / CNT must NOT be
+    rejected just because they happen to be a substring of a known placeholder
+    pattern. ESC = Emeritus Corp (NYSE, delisted 2014) is the canonical case.
+    Note: CVR is correctly rejected because it matches the trailing-R right
+    pattern; that's book canon, not a false positive.
+    """
+    for sym in ("ESC", "CNT", "CCV"):
+        cls = classify_security(symbol=sym, name="Some Real Company Inc.")
+        assert cls.is_common_stock, f"{sym} should pass; got {cls.reason}"
 
 
 def test_contingent_name_keyword_rejected() -> None:

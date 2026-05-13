@@ -40,11 +40,11 @@ _SYMBOL_REAL_TICKER_SHAPE = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z])?$")
 
 # Anything containing a digit is not a tradable common-stock ticker; CUSIP
 # fragments and Alpaca corporate-action placeholders all contain digits.
+# This single rule covers all observed placeholder symbols (0029900E0,
+# 003CVR016, 004ESC018, 008CNT040). Token-substring matching is deliberately
+# NOT used: tokens like "ESC" (Emeritus Corp, real NYSE delisting 2014) and
+# "CVR" can be legitimate short tickers in isolation.
 _SYMBOL_HAS_DIGIT = re.compile(r"[0-9]")
-
-# Non-equity tokens that appear inside Alpaca placeholder symbols
-# (Contingent Value Rights, Escrow, Contingent Notes, etc.).
-_SYMBOL_NON_EQUITY_TOKEN = re.compile(r"CVR|ESC|CNT|CCV|ESCR")
 
 # Trailing single-letter SPAC unit / warrant / right markers.
 # NASDAQ convention: 5-char tickers ending in U (unit), W (warrant), R (right).
@@ -173,7 +173,6 @@ class SecurityClassification:
 _SINGLE_SHOT_CHECKS: tuple[tuple[Callable[[str], bool], str], ...] = (
     (lambda s: not s, "symbol.empty"),
     (lambda s: bool(_SYMBOL_HAS_DIGIT.search(s)), "symbol.contains_digit"),
-    (lambda s: bool(_SYMBOL_NON_EQUITY_TOKEN.search(s)), "symbol.non_equity_token"),
     (lambda s: not _SYMBOL_REAL_TICKER_SHAPE.match(s), "symbol.non_ticker_shape"),
 )
 
