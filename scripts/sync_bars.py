@@ -13,15 +13,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import structlog
 
 from canslim.data.alpaca_client import (
+    DATA_FEED_DEFAULT,
+    DATA_FEED_IEX,
+    DATA_FEED_SIP,
     TRADING_BASE_DEFAULT,
     AlpacaClient,
     AlpacaCredentials,
+    DataFeed,
 )
 from canslim.data.bars import (
     bars_to_frame,
@@ -30,7 +35,7 @@ from canslim.data.bars import (
     merge_bars,
     write_bars,
 )
-from scripts._bootstrap import get_env_str, load_env, require_env
+from scripts._bootstrap import _log_progress, get_env_str, load_env, require_env
 
 log = structlog.get_logger(__name__)
 
@@ -43,7 +48,23 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--symbols", type=str, default="")
     p.add_argument("--symbols-file", type=Path)
     p.add_argument("--concurrency", type=int, default=8)
+    p.add_argument(
+        "--progress-every",
+        type=int,
+        default=500,
+        help="Emit progress log every N completed symbols (default: 500).",
+    )
     return p.parse_args(argv)
+
+
+def _resolve_data_feed() -> DataFeed:
+    """Resolve ALPACA_DATA_FEED env to a DataFeed literal."""
+    raw = get_env_str("ALPACA_DATA_FEED", default=DATA_FEED_DEFAULT).strip().lower()
+    if raw == DATA_FEED_SIP:
+        return DATA_FEED_SIP
+    if raw == DATA_FEED_IEX:
+        return DATA_FEED_IEX
+    raise ValueError(f"ALPACA_DATA_FEED must be 'sip' or 'iex', got {raw!r}")
 
 
 def _resolve_symbols(args: argparse.Namespace) -> list[str]:
@@ -102,8 +123,14 @@ async def _amain(argv: list[str]) -> int:
     api_key = require_env("ALPACA_API_KEY")
     secret = require_env("ALPACA_SECRET_KEY")
     trading_base = get_env_str("ALPACA_TRADING_BASE", default=TRADING_BASE_DEFAULT)
+    data_feed = _resolve_data_feed()
 
-    creds = AlpacaCredentials(api_key=api_key, secret_key=secret, trading_base=trading_base)
+    creds = AlpacaCredentials(
+        api_key=api_key,
+        secret_key=secret,
+        trading_base=trading_base,
+        data_feed=data_feed,
+    )
     log.info(
         "sync_bars.start",
         n_symbols=len(symbols),
@@ -111,26 +138,43 @@ async def _amain(argv: list[str]) -> int:
         end=args.end.isoformat(),
         cache_dir=str(args.cache_dir),
         alpaca_endpoint=trading_base,
+        data_feed=data_feed,
+        progress_every=args.progress_every,
     )
-
-    started = datetime.now()
-    async with AlpacaClient(creds, max_concurrent=args.concurrency) as client:
-        results = await asyncio.gather(
-            *(
-                _sync_one_isolated(client, args.cache_dir, s, start=args.start, end=args.end)
-                for s in symbols
+    if data_feed == DATA_FEED_SIP and args.end >= date.today():
+        log.warning(
+            "sync_bars.feed_advisory",
+            note=(
+                "SIP feed on the free Alpaca tier returns 403 for T-0/T-1. "
+                "Set ALPACA_DATA_FEED=iex or move --end back one day if you "
+                "hit 403s."
             ),
         )
 
-    n_ok, n_err, total_new = 0, 0, 0
-    for sym, n, err in results:
-        if err is not None:
-            n_err += 1
-            log.warning("sync_bars.error", symbol=sym, err=err)
-            continue
-        n_ok += 1
-        total_new += n
-    elapsed = (datetime.now() - started).total_seconds()
+    started = time.monotonic()
+    n_ok = 0
+    n_err = 0
+    total_new = 0
+    n_done = 0
+    total = len(symbols)
+    async with AlpacaClient(creds, max_concurrent=args.concurrency) as client:
+        tasks = [
+            _sync_one_isolated(client, args.cache_dir, s, start=args.start, end=args.end)
+            for s in symbols
+        ]
+        for fut in asyncio.as_completed(tasks):
+            sym, n, err = await fut
+            n_done += 1
+            if err is not None:
+                n_err += 1
+                log.warning("sync_bars.error", symbol=sym, err=err)
+            else:
+                n_ok += 1
+                total_new += n
+            if n_done % args.progress_every == 0:
+                _log_progress("sync_bars.progress", n_done, total, n_err, started)
+
+    elapsed = time.monotonic() - started
     log.info(
         "sync_bars.done",
         n_ok=n_ok,

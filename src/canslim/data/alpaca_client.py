@@ -23,6 +23,7 @@ from typing import Any, Literal
 import httpx
 
 from canslim._http import (
+    HTTP_FORBIDDEN,
     HTTP_NOT_FOUND,
     ConcurrencyLimiter,
     HTTPClientError,
@@ -30,6 +31,9 @@ from canslim._http import (
     TokenBucketRateLimiter,
     request_with_retry,
 )
+
+# Alias so the call site reads naturally without changing the imported name.
+HTTP_FORBIDDEN_SIP_STATUS = HTTP_FORBIDDEN
 
 # Phase 2-5 default is paper per SPEC. Owner explicitly opts into live by
 # setting ALPACA_TRADING_BASE=https://api.alpaca.markets (or passing
@@ -39,6 +43,23 @@ TRADING_BASE_PAPER = "https://paper-api.alpaca.markets"
 TRADING_BASE_LIVE = "https://api.alpaca.markets"
 TRADING_BASE_DEFAULT = TRADING_BASE_PAPER
 DATA_BASE_DEFAULT = "https://data.alpaca.markets/v2"
+
+# Alpaca data feed.
+#   "sip" — consolidated SIP tape. Free for T-2 and older; needs Algo Trader
+#           Plus ($99/mo) for T-0/T-1. Best for historical backtests.
+#   "iex" — IEX exchange only. Free for all dates but ~5-10% of US volume.
+#           Suitable for paper trading on free tier when same-day bars matter.
+# Default keeps backtests reproducible; flip to "iex" via env when running
+# live/paper on the free tier.
+DataFeed = Literal["sip", "iex"]
+DATA_FEED_SIP: DataFeed = "sip"
+DATA_FEED_IEX: DataFeed = "iex"
+DATA_FEED_DEFAULT: DataFeed = DATA_FEED_SIP
+
+# Sentinel substring in Alpaca's 403 body when SIP is requested outside of the
+# free-tier delay window. Used to give the operator a useful hint instead of a
+# bare HTTPClientError.
+_SIP_FORBIDDEN_HINT = "subscription does not permit"
 
 # Alpaca rate limit: 200 req/min on free plans. Default to 3 req/sec.
 DEFAULT_RATE_PER_SEC = 3.0
@@ -67,12 +88,13 @@ Adjustment = Literal["raw", "split", "dividend", "all"]
 
 @dataclass(frozen=True, slots=True)
 class AlpacaCredentials:
-    """API credentials. Loaded from env, never from VCS."""
+    """API credentials + endpoint + data feed. Loaded from env, never VCS."""
 
     api_key: str
     secret_key: str
     trading_base: str = TRADING_BASE_DEFAULT
     data_base: str = DATA_BASE_DEFAULT
+    data_feed: DataFeed = DATA_FEED_DEFAULT
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +258,7 @@ class AlpacaClient:
             "end": end.isoformat(),
             "adjustment": adjustment,
             "limit": str(limit),
-            "feed": "sip",
+            "feed": self._creds.data_feed,
         }
         if page_token:
             params["page_token"] = page_token
@@ -250,6 +272,20 @@ class AlpacaClient:
         except HTTPClientError as e:
             if e.status_code == HTTP_NOT_FOUND:
                 return BarsPage(symbol=symbol, bars=[], next_page_token=None)
+            if (
+                e.status_code == HTTP_FORBIDDEN_SIP_STATUS
+                and _SIP_FORBIDDEN_HINT in str(e).lower()
+                and self._creds.data_feed == DATA_FEED_SIP
+            ):
+                raise HTTPClientError(
+                    (
+                        "Alpaca SIP feed not authorised for this window. "
+                        "Either set ALPACA_DATA_FEED=iex (free, IEX-only), or "
+                        "move --end before today (T-2 SIP is free), or "
+                        "subscribe to Algo Trader Plus."
+                    ),
+                    status_code=e.status_code,
+                ) from e
             raise
         data = resp.json()
         rows = data.get("bars") or []
@@ -305,12 +341,16 @@ async def derive_last_bar_date(
 
 
 __all__ = [
+    "DATA_FEED_DEFAULT",
+    "DATA_FEED_IEX",
+    "DATA_FEED_SIP",
     "AlpacaClient",
     "AlpacaCredentials",
     "Asset",
     "AssetStatus",
     "Bar",
     "BarsPage",
+    "DataFeed",
     "HTTPClientError",
     "HTTPServerError",
     "derive_last_bar_date",

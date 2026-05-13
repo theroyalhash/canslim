@@ -4,7 +4,67 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
-## [Unreleased] — PR9: Universe data integrity (closes #6, #8)
+## [Unreleased] — PR10: Operability + Alpaca feed (closes #5, #7)
+
+Second of five PRs along the Phase 3 critical path. Non-blocking for the
+backtest itself, but ships before the Phase 5 paper-trading scaffolding
+lands so that operational scripts behave well on a fresh VPS shell.
+
+### Fixed
+
+- **Issue #7 / Bug 10:** `feed="sip"` is no longer hardcoded in the Alpaca
+  bars request. The feed is a field on `AlpacaCredentials.data_feed`
+  (typed `Literal["sip", "iex"]`), defaulting to `"sip"`. Scripts resolve
+  it from `ALPACA_DATA_FEED` env. New constants `DATA_FEED_SIP`,
+  `DATA_FEED_IEX`, `DATA_FEED_DEFAULT`.
+- **Issue #7 / Bug 10 (friendly 403):** when SIP returns 403 with
+  `"subscription does not permit"` body, `AlpacaClient.get_daily_bars_page`
+  now raises `HTTPClientError` with an actionable hint pointing to
+  `ALPACA_DATA_FEED=iex`, moving `--end` back one day, or Algo Trader Plus.
+- **Issue #5 / Bug 5 (progress):** `sync_bars` rewritten from
+  `asyncio.gather` to `as_completed` and now emits a progress log every
+  N completed symbols (`--progress-every`, default 500). `build_universe`
+  upgraded so its existing profile-progress log carries the same fields.
+  Both logs include `n_done`, `n_total`, `n_err`, `elapsed_s`,
+  `rate_per_sec`, `eta_s` — the operator sees throughput and ETA without
+  shelling into the VPS to inspect process state.
+
+### Added
+
+- `scripts/_bootstrap.compute_progress(...)` — pure function returning the
+  six progress fields from a monotonic-clock start. Used by both scripts.
+- `scripts/_bootstrap._log_progress(...)` — thin wrapper that emits a
+  structlog line with the computed fields.
+- `tests/test_progress.py` — 5 cases: basic rate+ETA, zero elapsed,
+  n_done==n_total, overcount cap, negative-elapsed defense (clock skew).
+- `tests/test_alpaca_client.py` additions: `feed=iex` is forwarded in URL
+  params; SIP 403 surfaces the actionable error message.
+- `.env.example`: documents `ALPACA_DATA_FEED=sip` with the trade-offs.
+
+### Changed
+
+- `sync_bars --end` defaulting to today now logs a `feed_advisory` warning
+  when `data_feed=sip` so VPS operators see the SIP-on-recent-bars
+  limitation up front rather than via 6023 simultaneous 403s.
+- `--progress-every` CLI flag on both `sync_bars` and `build_universe`
+  (default 500). Equal cadence keeps logs uniform between the two scripts.
+
+### Local validation
+
+- `ruff check` + `ruff format --check`: clean
+- `mypy --strict`: 51 source files, no issues
+- `pytest`: 149 passed (+7 new), coverage 89.08%
+
+### Deliberately deferred
+
+- Auto-fallback from SIP to IEX for the last 1-2 days when SIP returns 403
+  was listed as a nice-to-have in issue #7. NOT implemented: mixing SIP
+  bars (consolidated, all-exchange volume) and IEX bars (~5-10% of SIP
+  volume) in one parquet would silently distort RS/AD/breakout-volume
+  signals downstream. Explicit operator choice via `ALPACA_DATA_FEED` is
+  safer; we can revisit when paper trading needs same-day bars (Phase 5).
+
+## [pr9] — PR9: Universe data integrity (closes #6, #8)
 
 Post-GATE clean-up before Phase 3 backtest can run on clean data.
 
