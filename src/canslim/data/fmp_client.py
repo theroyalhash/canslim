@@ -72,12 +72,25 @@ class IncomeStatement:
 
 @dataclass(frozen=True, slots=True)
 class KeyMetric:
-    """A normalised key-metrics row."""
+    """A normalised key-metrics / ratios row.
+
+    Covers fields from both /stable/key-metrics and /stable/ratios; an
+    individual endpoint usually fills a subset and leaves the rest None.
+    `accepted_date` is the PIT anchor when present; otherwise the caller
+    must fall back to `period_end + filing_lag` and mark `pit_estimated=True`.
+    """
 
     symbol: str
     period_end: date
     period: str
     roe: float | None
+    accepted_date: datetime | None = None
+    debt_to_equity: float | None = None
+    current_ratio: float | None = None
+    gross_profit_margin: float | None = None
+    operating_profit_margin: float | None = None
+    net_profit_margin: float | None = None
+    return_on_assets: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,11 +172,20 @@ def _parse_income(row: dict[str, Any]) -> IncomeStatement:
 
 
 def _parse_key_metric(row: dict[str, Any]) -> KeyMetric:
+    raw_accepted = row.get("acceptedDate")
+    accepted = _parse_accepted_date(str(raw_accepted)) if raw_accepted else None
     return KeyMetric(
         symbol=str(row["symbol"]),
         period_end=date.fromisoformat(str(row["date"])[:10]),
         period=str(row.get("period", "")),
         roe=_opt_float(row, "roe", "returnOnEquity"),
+        accepted_date=accepted,
+        debt_to_equity=_opt_float(row, "debtToEquity", "debtEquityRatio"),
+        current_ratio=_opt_float(row, "currentRatio"),
+        gross_profit_margin=_opt_float(row, "grossProfitMargin", "grossMargin"),
+        operating_profit_margin=_opt_float(row, "operatingProfitMargin", "operatingMargin"),
+        net_profit_margin=_opt_float(row, "netProfitMargin", "netMargin"),
+        return_on_assets=_opt_float(row, "returnOnAssets", "roa"),
     )
 
 
@@ -275,16 +297,17 @@ class FMPClient:
     # Key metrics + ratios fallback
     # ------------------------------------------------------------------
 
-    async def key_metrics_annual(
+    async def key_metrics(
         self,
         symbol: str,
         *,
-        limit: int = 10,
+        period: Period,
+        limit: int = 40,
     ) -> list[KeyMetric]:
-        """Annual key metrics. Sorted by `period_end` ascending."""
+        """Key metrics for `symbol`, quarter or annual. Sorted by `period_end`."""
         raw = await self._get_json(
             "key-metrics",
-            {"symbol": symbol, "period": "annual", "limit": str(limit)},
+            {"symbol": symbol, "period": period, "limit": str(limit)},
         )
         if not isinstance(raw, list):
             return []
@@ -292,22 +315,30 @@ class FMPClient:
         out.sort(key=lambda r: r.period_end)
         return out
 
-    async def ratios_annual(
+    async def ratios(
         self,
         symbol: str,
         *,
-        limit: int = 10,
+        period: Period,
+        limit: int = 40,
     ) -> list[KeyMetric]:
-        """Fallback ROE source from /stable/ratios when key-metrics roe is null."""
+        """Ratios endpoint for `symbol`. Sorted by `period_end`."""
         raw = await self._get_json(
             "ratios",
-            {"symbol": symbol, "period": "annual", "limit": str(limit)},
+            {"symbol": symbol, "period": period, "limit": str(limit)},
         )
         if not isinstance(raw, list):
             return []
         out = [_parse_key_metric(r) for r in raw if isinstance(r, dict)]
         out.sort(key=lambda r: r.period_end)
         return out
+
+    # Backward-compat thin wrappers used by PR2 callers.
+    async def key_metrics_annual(self, symbol: str, *, limit: int = 10) -> list[KeyMetric]:
+        return await self.key_metrics(symbol, period="annual", limit=limit)
+
+    async def ratios_annual(self, symbol: str, *, limit: int = 10) -> list[KeyMetric]:
+        return await self.ratios(symbol, period="annual", limit=limit)
 
     async def annual_roe_series(
         self,
