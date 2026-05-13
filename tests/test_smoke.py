@@ -6,7 +6,6 @@ and stub signatures hold. No business logic exercised.
 
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ import canslim
 from canslim.backtest import metrics
 from canslim.config import load_canon
 from canslim.portfolio import sizing
-from canslim.strategy import gates
 
 
 def test_package_version() -> None:
@@ -42,29 +40,6 @@ def test_canon_yaml_path_resolved() -> None:
     # Sanity: file exists where loader expects it.
     canon_path = Path(__file__).resolve().parents[1] / "config" / "canon.yaml"
     assert canon_path.is_file()
-
-
-def test_gate_stubs_return_false() -> None:
-    canon = load_canon()
-    bar_date = date(2024, 1, 2)
-    for evaluator in (
-        gates.evaluate_c,
-        gates.evaluate_a,
-        gates.evaluate_s,
-        gates.evaluate_l,
-        gates.evaluate_i,
-    ):
-        result = evaluator("AAPL", bar_date, canon)
-        assert result.passed is False
-        assert result.reason == "stub"
-
-
-def test_evaluate_all_short_circuits_to_false() -> None:
-    canon = load_canon()
-    all_passed, results = gates.evaluate_all("AAPL", date(2024, 1, 2), canon)
-    assert all_passed is False
-    assert len(results) == 5
-    assert {r.name for r in results} == {"C", "A", "S", "L", "I"}
 
 
 def test_position_sizing_canon() -> None:
