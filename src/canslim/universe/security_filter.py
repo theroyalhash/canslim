@@ -27,9 +27,24 @@ Legitimate edge cases that MUST pass:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 # --- Symbol pattern signals --------------------------------------------------
+
+# Real US tickers: 1-5 uppercase letters, optionally followed by `.X` or `-X`
+# (a single class letter). Anything else is not a tradable common-stock
+# ticker. Combined with the digit/token rejection below this catches CUSIP
+# fragments (0029900E0) and corporate-action placeholders (003CVR016).
+_SYMBOL_REAL_TICKER_SHAPE = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z])?$")
+
+# Anything containing a digit is not a tradable common-stock ticker; CUSIP
+# fragments and Alpaca corporate-action placeholders all contain digits.
+# This single rule covers all observed placeholder symbols (0029900E0,
+# 003CVR016, 004ESC018, 008CNT040). Token-substring matching is deliberately
+# NOT used: tokens like "ESC" (Emeritus Corp, real NYSE delisting 2014) and
+# "CVR" can be legitimate short tickers in isolation.
+_SYMBOL_HAS_DIGIT = re.compile(r"[0-9]")
 
 # Trailing single-letter SPAC unit / warrant / right markers.
 # NASDAQ convention: 5-char tickers ending in U (unit), W (warrant), R (right).
@@ -84,6 +99,14 @@ _SYMBOL_ALLOWLIST: set[str] = {
     "MOG.A",
     "MOG.B",
     "VIA.B",
+    # Issue #6 additions: legit class shares observed empty in FMP profiles.
+    "CRD.A",
+    "CRD.B",
+    "GTN.A",
+    "UHAL.B",
+    "WSO.B",
+    "BIO.B",
+    "CWEN.A",
     # Common stock ending in U / W / R that are legitimate (rare)
     # (None known at time of writing; populated as discovered.)
 }
@@ -103,6 +126,11 @@ _NAME_JUNK_KEYWORDS = (
     re.compile(r"\bSubordinated\b", re.IGNORECASE),
     re.compile(r"\bDebenture[s]?\b", re.IGNORECASE),
     re.compile(r"\b(Capital|Statutory)[ -]Trust\b", re.IGNORECASE),
+    # Issue #6 additions: corporate-action placeholders.
+    re.compile(r"\bContingent\b", re.IGNORECASE),
+    re.compile(r"\bEscrow\b", re.IGNORECASE),
+    re.compile(r"\bHoldback\b", re.IGNORECASE),
+    re.compile(r"\bLiquidation\s+Trust\b", re.IGNORECASE),
 )
 
 # Names that *contain* the substring "Acquisition Corp/Inc/Ltd" suggest an
@@ -139,21 +167,37 @@ class SecurityClassification:
     reason: str  # short machine-readable code
 
 
+# Single-shot junk checks evaluated in order: (predicate, reason). The first
+# predicate that matches wins. Keeps `_symbol_is_junk` linear so PLR0911 is
+# happy and new signals can be added without growing the cyclomatic count.
+_SINGLE_SHOT_CHECKS: tuple[tuple[Callable[[str], bool], str], ...] = (
+    (lambda s: not s, "symbol.empty"),
+    (lambda s: bool(_SYMBOL_HAS_DIGIT.search(s)), "symbol.contains_digit"),
+    (lambda s: not _SYMBOL_REAL_TICKER_SHAPE.match(s), "symbol.non_ticker_shape"),
+)
+
+
+def _trailing_preferred_match(s: str) -> bool:
+    """Trailing-P preferred (only for >=5 letter no-dot tickers)."""
+    return (
+        len(s) >= _TRAILING_PREFERRED_MIN_LEN
+        and "." not in s
+        and _SYMBOL_TRAILING_PREFERRED.match(s) is not None
+    )
+
+
 def _symbol_is_junk(symbol: str) -> str | None:
     """Return a reason code if `symbol` matches a junk pattern, else None."""
     s = symbol.upper().strip()
     if s in _SYMBOL_ALLOWLIST:
         return None
-    for pattern, reason in _SYMBOL_PATTERNS:
-        if pattern.match(s):
+    for predicate, reason in _SINGLE_SHOT_CHECKS:
+        if predicate(s):
             return reason
-    # Trailing P is risky; only flag when length >= 5 to skip 4-letter tickers
-    # like CMP, PYPL that have a final P but are common.
-    if (
-        len(s) >= _TRAILING_PREFERRED_MIN_LEN
-        and "." not in s
-        and _SYMBOL_TRAILING_PREFERRED.match(s)
-    ):
+    for pattern, pattern_reason in _SYMBOL_PATTERNS:
+        if pattern.match(s):
+            return pattern_reason
+    if _trailing_preferred_match(s):
         return "symbol.trailing_preferred"
     return None
 

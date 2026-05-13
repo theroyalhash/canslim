@@ -190,6 +190,39 @@ async def test_unauthorized_raises_client_error(httpx_mock: HTTPXMock) -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_assets_strips_delisted_suffix(httpx_mock: HTTPXMock) -> None:
+    """Issue #8 / Bug 11: `_DELISTED` suffix must be stripped at the client level
+    so callers never see the tagged form (sync_bars / FMP would 400 / 404 on it).
+    """
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{TRADING_BASE_DEFAULT}/v2/assets?status=inactive&asset_class=us_equity",
+        json=[
+            {
+                "id": "a",
+                "symbol": "AET_DELISTED",
+                "name": "Aetna Inc.",
+                "exchange": "NYSE",
+                "class": "us_equity",
+                "tradable": False,
+            },
+            {
+                "id": "b",
+                "symbol": "AFSI_DEFUNCT",
+                "name": "AmTrust Financial",
+                "exchange": "NASDAQ",
+                "class": "us_equity",
+                "tradable": False,
+            },
+        ],
+    )
+    async with AlpacaClient(_creds()) as c:
+        assets = await c.list_assets(status="inactive")
+    by_sym = {a.symbol: a for a in assets}
+    assert set(by_sym) == {"AET", "AFSI"}
+
+
+@pytest.mark.asyncio
 async def test_derive_last_bar_date(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         method="GET",

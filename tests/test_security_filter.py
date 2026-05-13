@@ -118,8 +118,10 @@ def test_is_common_stock_wrapper() -> None:
 # -------------------- Hypothesis property tests --------------------
 
 
+# Restrict to plain ASCII A-Z; Unicode uppercase like 'À' is legitimately
+# rejected by the real-ticker shape constraint and is not the property we test.
 _LEGIT_4LETTER = st.text(
-    alphabet=st.characters(categories=["Lu"]),
+    alphabet=st.sampled_from("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
     min_size=1,
     max_size=4,
 )
@@ -181,3 +183,74 @@ def test_property_class_shares_never_rejected(case: tuple[str, str]) -> None:
 def test_property_unit_suffix_always_rejected(symbol: str) -> None:
     cls = classify_security(symbol=symbol, name="Some Unit")
     assert not cls.is_common_stock
+
+
+# -------------------- Issue #6: CUSIP / CVR / shape rejection --------------
+
+
+@pytest.mark.parametrize(
+    "symbol,name",
+    [
+        ("0029900E0", ""),
+        ("003CVR016", ""),
+        ("004CVR049", ""),
+        ("004ESC018", ""),
+        ("007975113", ""),
+        ("007CVR038", ""),
+        ("008CNT040", ""),
+        ("008CVR011", ""),
+        ("009CVR036", ""),
+        ("009CVR044", ""),
+    ],
+)
+def test_cusip_and_cvr_placeholders_rejected(symbol: str, name: str) -> None:
+    cls = classify_security(symbol=symbol, name=name)
+    assert not cls.is_common_stock
+    # All observed placeholders contain digits and are caught by the
+    # contains_digit predicate (the more specific token-substring check
+    # was removed to avoid false positives on real 3-letter tickers like
+    # ESC = Emeritus Corp).
+    assert cls.reason == "symbol.contains_digit"
+
+
+def test_short_letter_only_tokens_pass() -> None:
+    """Regression: short letter-only tokens like ESC / CNT must NOT be
+    rejected just because they happen to be a substring of a known placeholder
+    pattern. ESC = Emeritus Corp (NYSE, delisted 2014) is the canonical case.
+    Note: CVR is correctly rejected because it matches the trailing-R right
+    pattern; that's book canon, not a false positive.
+    """
+    for sym in ("ESC", "CNT", "CCV"):
+        cls = classify_security(symbol=sym, name="Some Real Company Inc.")
+        assert cls.is_common_stock, f"{sym} should pass; got {cls.reason}"
+
+
+def test_contingent_name_keyword_rejected() -> None:
+    cls = classify_security(symbol="XYZ", name="Acme Holdings Contingent Value Right")
+    assert not cls.is_common_stock
+
+
+def test_escrow_name_keyword_rejected() -> None:
+    cls = classify_security(symbol="XYZ", name="Acme Liquidation Trust Escrow")
+    assert not cls.is_common_stock
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    ["BRK.B", "BRK.A", "BF.A", "BF.B", "MOG.A", "CRD.A", "GTN.A", "UHAL.B", "WSO.B"],
+)
+def test_class_shares_with_observed_empty_profiles_still_pass(symbol: str) -> None:
+    """Issue #6 follow-up: legit class shares must not be rejected by the new
+    shape constraint, even though FMP often returns empty profiles for them.
+    The FMP-profile fallback (`.` -> `-`) lives in `FMPClient.profile`; this
+    test guards the classifier path.
+    """
+    cls = classify_security(symbol=symbol, name="Sample Class Share Inc.")
+    assert cls.is_common_stock, f"{symbol} rejected with reason {cls.reason}"
+
+
+def test_long_alpha_symbol_rejected_by_shape() -> None:
+    # 6+ uppercase letters are not a tradable common-stock ticker shape.
+    cls = classify_security(symbol="ABCDEFG", name="Some Co.")
+    assert not cls.is_common_stock
+    assert cls.reason == "symbol.non_ticker_shape"
