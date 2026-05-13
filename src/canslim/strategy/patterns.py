@@ -215,10 +215,12 @@ def detect_flat_base(
 ) -> PatternMatch | None:
     """Detect a flat base ending at `bar_date`.
 
-    Canon checks:
-      1. Base length in [25, 50] trading days.
-      2. Drawdown (high - low) / high ≤ 0.15 across the base.
-      3. Pivot = base_high + 0.10.
+    Canon checks (n_gate.patterns.flat_base.*):
+      1. Base length in [FLAT_MIN_BARS, FLAT_MAX_BARS] trading days
+         (canon min_weeks=5 -> 25 bars; canon max_weeks=7 -> 35 bars).
+      2. Drawdown (high - low) / high <= FLAT_MAX_DEPTH (canon 0.15)
+         across the base.
+      3. Pivot = base_high + PIVOT_OFFSET ($0.10).
     """
     eligible = _eligible_bars(bars, bar_date)
     if eligible.height < FLAT_MIN_BARS:
