@@ -105,6 +105,72 @@ async def test_earnings_calendar_batches_3_months(httpx_mock: HTTPXMock) -> None
 
 
 @pytest.mark.asyncio
+async def test_profile_dot_to_dash_fallback(httpx_mock: HTTPXMock) -> None:
+    """Issue #6: FMP returns empty for `BF.A` but data for `BF-A`. The client
+    transparently retries the dashed form and pins the canonical symbol back.
+    """
+    # Dotted form returns empty list.
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE_DEFAULT}/profile?symbol=BF.A&apikey=K",
+        json=[],
+    )
+    # Dashed form returns the profile.
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE_DEFAULT}/profile?symbol=BF-A&apikey=K",
+        json=[
+            {
+                "symbol": "BF-A",
+                "marketCap": 10_000_000_000,
+                "sector": "Consumer Defensive",
+                "industry": "Beverages - Wineries & Distilleries",
+                "ipoDate": "1973-08-31",
+                "isActivelyTrading": True,
+                "isEtf": False,
+                "isAdr": False,
+            }
+        ],
+    )
+    async with FMPClient(_creds(), rate_per_sec=0.0) as c:
+        prof = await c.profile("BF.A")
+    assert prof is not None
+    # Pinned back to the canonical form we asked for.
+    assert prof.symbol == "BF.A"
+    assert prof.market_cap == 10_000_000_000
+
+
+@pytest.mark.asyncio
+async def test_profile_both_forms_empty_returns_none(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE_DEFAULT}/profile?symbol=ZZZ.X&apikey=K",
+        json=[],
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE_DEFAULT}/profile?symbol=ZZZ-X&apikey=K",
+        json=[],
+    )
+    async with FMPClient(_creds(), rate_per_sec=0.0) as c:
+        prof = await c.profile("ZZZ.X")
+    assert prof is None
+
+
+@pytest.mark.asyncio
+async def test_profile_no_dot_no_fallback(httpx_mock: HTTPXMock) -> None:
+    # AAPL has no dot, so no fallback is attempted; one request, one None.
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{BASE_DEFAULT}/profile?symbol=AAPL&apikey=K",
+        json=[],
+    )
+    async with FMPClient(_creds(), rate_per_sec=0.0) as c:
+        prof = await c.profile("AAPL")
+    assert prof is None
+
+
+@pytest.mark.asyncio
 async def test_profile(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         method="GET",

@@ -15,6 +15,7 @@ cap) with retry-on-429 to stay within budget.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -42,6 +43,23 @@ DATA_BASE_DEFAULT = "https://data.alpaca.markets/v2"
 # Alpaca rate limit: 200 req/min on free plans. Default to 3 req/sec.
 DEFAULT_RATE_PER_SEC = 3.0
 DEFAULT_BURST = 6
+
+# Alpaca tags delisted/defunct/suspended tickers with an explicit suffix
+# (e.g. AET_DELISTED). The data API and FMP /profile both refuse to query the
+# tagged form; we strip it here so the rest of the system sees the original
+# ticker. Idempotent on clean symbols. See issue #8.
+_ALPACA_SYMBOL_TAG_RE = re.compile(r"_(DELISTED|DEFUNCT|SUSPENDED)$")
+
+
+def normalise_alpaca_symbol(symbol: str) -> str:
+    """Strip Alpaca's `_DELISTED` / `_DEFUNCT` / `_SUSPENDED` suffix if present.
+
+    Idempotent: clean symbols pass through unchanged.
+    """
+    if not symbol:
+        return symbol
+    return _ALPACA_SYMBOL_TAG_RE.sub("", symbol)
+
 
 AssetStatus = Literal["active", "inactive"]
 Adjustment = Literal["raw", "split", "dividend", "all"]
@@ -172,7 +190,7 @@ class AlpacaClient:
         return [
             Asset(
                 id=str(row["id"]),
-                symbol=str(row["symbol"]),
+                symbol=normalise_alpaca_symbol(str(row["symbol"])),
                 name=str(row.get("name", "")),
                 exchange=str(row.get("exchange", "")),
                 asset_class=str(row.get("class", "us_equity")),
@@ -296,4 +314,5 @@ __all__ = [
     "HTTPClientError",
     "HTTPServerError",
     "derive_last_bar_date",
+    "normalise_alpaca_symbol",
 ]

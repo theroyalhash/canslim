@@ -381,13 +381,34 @@ class FMPClient:
     # ------------------------------------------------------------------
 
     async def profile(self, symbol: str) -> CompanyProfile | None:
+        """Fetch /stable/profile for `symbol` with a `.` -> `-` fallback.
+
+        FMP normalises some class-share tickers as `BF-A` / `MOG-A` instead of
+        the SIP-canonical `BF.A` / `MOG.A`. When the dotted form returns an
+        empty payload we transparently retry the dashed form (issue #6).
+        """
         raw = await self._get_json("profile", {"symbol": symbol})
-        if not isinstance(raw, list) or not raw:
-            return None
-        first = raw[0]
-        if not isinstance(first, dict):
-            return None
-        return _parse_profile(first)
+        if isinstance(raw, list) and raw and isinstance(raw[0], dict):
+            return _parse_profile(raw[0])
+        # Empty response. Try dot -> dash variant once for class shares.
+        if "." in symbol:
+            alt = symbol.replace(".", "-")
+            raw_alt = await self._get_json("profile", {"symbol": alt})
+            if isinstance(raw_alt, list) and raw_alt and isinstance(raw_alt[0], dict):
+                parsed = _parse_profile(raw_alt[0])
+                # Pin the symbol back to the canonical form we asked for.
+                return CompanyProfile(
+                    symbol=symbol,
+                    market_cap=parsed.market_cap,
+                    sector=parsed.sector,
+                    industry=parsed.industry,
+                    ipo_date=parsed.ipo_date,
+                    is_actively_trading=parsed.is_actively_trading,
+                    is_etf=parsed.is_etf,
+                    is_adr=parsed.is_adr,
+                    security_type=parsed.security_type,
+                )
+        return None
 
 
 __all__ = [

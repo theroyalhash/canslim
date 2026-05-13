@@ -4,7 +4,64 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
-## [Unreleased] — Phase 2 GATE Fixes (Bugs 1-8 from issue #3 + owner notes)
+## [Unreleased] — PR9: Universe data integrity (closes #6, #8)
+
+Post-GATE clean-up before Phase 3 backtest can run on clean data.
+
+### Fixed
+
+- **Issue #8 / Bug 11:** `AlpacaClient.list_assets` now strips the
+  `_DELISTED` / `_DEFUNCT` / `_SUSPENDED` suffix that Alpaca attaches to
+  delisted ticker rows. Without this we lose ~63 survivorship rows and
+  `sync_bars` 400-fails on each tagged symbol. Exposed as
+  `canslim.data.alpaca_client.normalise_alpaca_symbol` (idempotent on
+  clean symbols) so other call sites can reuse the same rule.
+- **Issue #6 / Bug 9 (CUSIP / CVR / ESC):** `classify_security` now hard-
+  rejects symbols that contain digits (`0029900E0`, CUSIP fragments) or
+  non-equity tokens (CVR / ESC / CNT / CCV / ESCR), and enforces a
+  US-equity ticker shape `^[A-Z]{1,5}(?:[.-][A-Z])?$`. Six-plus-letter
+  symbols and weird separators are rejected as `symbol.non_ticker_shape`.
+  Name keyword list extended with `Contingent`, `Escrow`, `Holdback`,
+  `Liquidation Trust`.
+- **Issue #6 / Bug 9 (class shares profiles):** `FMPClient.profile` now
+  transparently retries the dash variant (`BF-A`) when the canonical dotted
+  form (`BF.A`) returns an empty payload. The returned `CompanyProfile`
+  pins `symbol` back to the originally-requested form. Allowlist extended
+  with CRD.A/B, GTN.A, UHAL.B, WSO.B, BIO.B, CWEN.A.
+- **Drive-by (classifier readability):** `_symbol_is_junk` refactored to a
+  `(predicate, reason)` table; cyclomatic count stays low as new junk
+  signals get added.
+
+### Added
+
+- `tests/test_normalise_alpaca_symbol.py` — 8 cases covering tagged forms,
+  idempotence, and clean-symbol pass-through.
+- `tests/test_security_filter.py` additions: 10 CUSIP / CVR placeholder
+  cases, name-keyword cases for Contingent / Escrow / Liquidation, 9
+  class-share regression cases (BF.A / MOG.A / CRD.A / GTN.A / UHAL.B /
+  WSO.B etc must stay common-stock), shape-rejection test.
+- `tests/test_fmp_client.py` additions: three cases for the `.` -> `-`
+  profile fallback (success path, both-empty fallthrough, no-dot no-retry).
+- `tests/test_alpaca_client.py` addition: list_assets strips `_DELISTED`
+  and `_DEFUNCT` suffixes (Bug 11 contract test).
+
+### Local validation
+
+- `ruff check` + `ruff format --check`: clean
+- `mypy --strict`: 50 source files, no issues
+- `pytest`: 141 passed (+38 new), coverage 88.70% on Phase 2 core
+
+### After merge — owner action
+
+1. Re-run `python -m scripts.build_universe --out data/universe/universe.parquet`.
+   Expect ~6-8k universe rows, no CUSIP placeholders, +63 `_DELISTED`
+   tickers restored, BF.A/MOG.A/etc now have FMP profiles populated.
+2. Incremental `python -m scripts.sync_bars` to pull bars for the newly-
+   visible delisted symbols.
+3. `python -m scripts.verify_universe` — expected `n_truly_delisted ≈ 900`,
+   GATE still PASS.
+
+## [0.1.0+pr4] — Phase 2 GATE Fixes (Bugs 1-8 from issue #3 + owner notes)
 
 Real-world Phase 2 GATE run on VPS revealed bugs not covered by sandbox
 fixture tests. This PR fixes Bugs 1–4 + 6–8; the gap at #5 was not
