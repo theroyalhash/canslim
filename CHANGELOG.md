@@ -4,7 +4,103 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
-## [Unreleased] — PR10: Operability + Alpaca feed (closes #5, #7)
+## [Unreleased] — PR12: sync_fundamentals + per-endpoint cache
+
+Fourth of five PRs along the Phase 3 critical path. Adds the data layer
+for C/A/I gates: income statements, key-metrics, ratios cached per
+symbol per endpoint with PIT-correct `acceptedDate` anchoring. Earnings
+calendar fetcher remains the PR2 bulk implementation; per-symbol
+forward fetch is deferred to Phase 5 by design.
+
+### Added
+
+- `canslim.data.fundamentals_cache` — new module implementing the
+  per-endpoint parquet cache:
+  - `FundamentalsEndpoint` enum (income_quarter, income_annual,
+    key_metrics_quarter, ratios_quarter).
+  - Schema columns for income + metrics tables, common headers
+    (`symbol`, `period_end`, `period_type`, `accepted_date`,
+    `pit_estimated`, `source_endpoint`, `fetched_at`).
+  - `income_to_rows` / `metrics_to_rows` + `_rows_to_frame` helpers.
+  - `load`, `write`, `merge`, `sync_endpoint_frame` (full-history fetch
+    + union/dedup on (symbol, period_end, period_type, accepted_date),
+    keeping the latest `fetched_at` within a dedup key).
+  - PIT fallback constant `PIT_FALLBACK_DAYS = 45` for rows where FMP
+    omits `acceptedDate`. Erring late is correct because the
+    alternative is look-ahead.
+- `FMPClient.key_metrics(period=Period)` and `FMPClient.ratios(period=Period)`
+  generalising the previous `_annual`-only helpers. `key_metrics_annual`
+  and `ratios_annual` remain as backward-compat thin wrappers; existing
+  callers (universe build, gates) unchanged.
+- `KeyMetric` dataclass widened to carry quarterly fields: `accepted_date`,
+  `debt_to_equity`, `current_ratio`, `gross_profit_margin`,
+  `operating_profit_margin`, `net_profit_margin`, `return_on_assets`.
+  `_parse_key_metric` reads both naming variants observed in FMP
+  responses (e.g. `roe` / `returnOnEquity`).
+- `scripts/sync_fundamentals.py` — new CLI mirroring `sync_bars`:
+  `--symbols-file`, `--cache-dir`, `--concurrency`, `--progress-every`.
+  Per-symbol task isolation, full-history fetch per endpoint, structured
+  progress logs via `_log_progress`. Reads `FMP_API_KEY`,
+  `FMP_RATE_PER_SEC` (default 4), `FMP_BURST` (default 8).
+- Tests:
+  - `tests/test_fundamentals_cache.py` (9 cases): schema roundtrip
+    income/annual/metrics, PIT fallback computes `period_end + 45 days`
+    when acceptedDate is None, idempotent re-sync (no growth on identical
+    fetch), **restatement dedup preserves both rows** (the contract you
+    asked me to commit to explicitly), latest-fetched wins within a
+    dedup key, empty-existing / empty-new merge paths.
+  - `tests/test_fmp_quarter_endpoints.py` (3 cases): quarterly
+    `key_metrics` parses `acceptedDate` and all fields; quarterly
+    `ratios` parses alternate field names; legacy `_annual` wrappers
+    keep working unchanged.
+
+### Design points (per agreed PR plan)
+
+- **Per-endpoint storage**, not denormalised. Each endpoint keeps its
+  own `acceptedDate`. Collapsing into one row would either silently
+  pick the slowest PIT timestamp (look-ahead) or grow per-column
+  timestamps (filter mistakes creep in). Joins move into the PR13
+  backtest engine as lazy `pl.scan_parquet` per endpoint.
+- **Restatements as separate rows.** Dedup key is
+  `(symbol, period_end, period_type, accepted_date)`. PR13
+  `fundamentals.as_of` will do the latest-accepted lookup at query
+  time and tiebreak `pit_estimated=False` over `True` when both rows
+  are eligible at the same `bar_date`.
+- **Earnings calendar deferred.** Bulk historical calendar already in
+  `data/earnings.py` (PR2). Per-symbol forward fetch belongs to Phase 5
+  live trading; snapshot-in-time `next_earnings_date` baked into
+  fundamentals parquet would have been stale by the time we read it.
+
+### Local validation
+
+- `ruff check` + `ruff format --check`: clean
+- `mypy --strict`: 54 source files, no issues
+- `pytest`: 161 passed (+12 new), coverage 89.54% on Phase 2 core
+
+### After merge — owner action
+
+```bash
+python -m scripts.sync_fundamentals \
+    --symbols-file <derived from universe.parquet> \
+    --cache-dir data \
+    --progress-every 250
+```
+
+Expected: ~5748 symbols × 4 endpoints ≈ 75 minutes on FMP Starter
+(4 req/sec, burst 8). Progress log every 250 completed symbols carries
+`n_done`, `n_total`, `n_err`, `elapsed_s`, `rate_per_sec`, `eta_s`.
+
+GATE for PR12: ≥95% of symbols should have ≥4 quarters with non-estimated
+`acceptedDate` in `income_quarter`. The bulk run produces the data;
+verification is a one-liner you can run against the parquet directory.
+
+### Deliberately deferred to PR13
+
+- `fundamentals.as_of(symbol, bar_date) -> dict[str, float | None]`
+  helper that joins the four endpoints at query time. Belongs to the
+  backtest engine PR because that's the only caller.
+
+## [pr10] — PR10: Operability + Alpaca feed (closes #5, #7)
 
 Second of five PRs along the Phase 3 critical path. Non-blocking for the
 backtest itself, but ships before the Phase 5 paper-trading scaffolding

@@ -184,12 +184,57 @@ python -m scripts.sync_bars \
     --start 2015-01-01 --end $(date +%F) \
     --symbols-file data/universe/symbols.txt
 
-# 3. Phase 2 GATE check: did we capture enough real delistings?
+# 3. Fundamentals cache (income statements, key-metrics, ratios)
+python -m scripts.sync_fundamentals \
+    --symbols-file data/universe/symbols.txt \
+    --cache-dir data
+
+# 4. Phase 2 GATE check: did we capture enough real delistings?
 python -m scripts.verify_universe \
     --universe data/universe/universe.parquet \
     --cache-dir data \
     --end $(date +%F)
 ```
+
+### Fundamentals cache (per-endpoint, PR12)
+
+`scripts/sync_fundamentals.py` pulls four FMP `/stable` endpoints per
+symbol and writes them to per-endpoint parquet directories:
+
+```
+data/fundamentals/
+  income_quarter/{SYMBOL}.parquet
+  income_annual/{SYMBOL}.parquet
+  key_metrics_quarter/{SYMBOL}.parquet
+  ratios_quarter/{SYMBOL}.parquet
+```
+
+Deliberate design points (see `canslim.data.fundamentals_cache`):
+
+- **Per-endpoint, not denormalised.** Each endpoint carries its own
+  `acceptedDate`; collapsing them into one row would either silently
+  pick the slowest PIT timestamp (look-ahead) or sprout per-column
+  timestamps (ugly schema, easy to filter wrong). Joins move into the
+  backtest engine as a lazy `pl.scan_parquet` per endpoint.
+- **PIT anchor = `acceptedDate`** (SEC submission timestamp). If FMP
+  omits it (occasional on pre-2010 rows) the cache marks
+  `pit_estimated=True` and falls back to `period_end + 45 days`. The
+  45-day window is a conservative upper bound on the SEC 10-Q filing
+  deadline; erring late biases the backtest toward learning facts late,
+  never early.
+- **Restatements preserved.** Dedup key is
+  `(symbol, period_end, period_type, accepted_date)`. A restated row
+  emits a new `accepted_date` and is kept alongside the original — the
+  PR13 `fundamentals.as_of` helper does the latest-accepted lookup at
+  query time, tiebreaking `pit_estimated=False` over
+  `pit_estimated=True` when both rows are eligible at the same
+  `bar_date`.
+- **Forward earnings-calendar is NOT here.** Bulk historical calendar
+  lives in `data/earnings.py` (PR2). A per-symbol forward fetcher will
+  ship alongside live order management in Phase 5.
+
+Rate-limited via the existing token bucket (`FMP_RATE_PER_SEC=4`,
+`FMP_BURST=8`). 5750 symbols × 4 endpoints ≈ 75 minutes on Starter plan.
 
 Required env vars: `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `FMP_API_KEY`.
 Optional: `ALPACA_TRADING_BASE` (default paper), `FMP_RATE_PER_SEC`,
