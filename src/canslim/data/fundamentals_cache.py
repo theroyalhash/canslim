@@ -58,17 +58,33 @@ PIT_FALLBACK_DAYS = 45
 
 
 class FundamentalsEndpoint(StrEnum):
-    """One per-endpoint parquet directory under `<cache_dir>/fundamentals/`."""
+    """One per-endpoint parquet directory under `<cache_dir>/fundamentals/`.
+
+    FMP Starter ($29/mo) does NOT support `?period=quarter` on /key-metrics
+    or /ratios — those return 402 Premium Query Parameter. The quarterly
+    income statement IS available on Starter; key-metrics and ratios are
+    annual-only here until an upgrade to a higher plan.
+    """
 
     INCOME_QUARTER = "income_quarter"
     INCOME_ANNUAL = "income_annual"
-    KEY_METRICS_QUARTER = "key_metrics_quarter"
-    RATIOS_QUARTER = "ratios_quarter"
+    KEY_METRICS_ANNUAL = "key_metrics_annual"
+    RATIOS_ANNUAL = "ratios_annual"
+
+
+# Period-type code ("Q" or "A") per endpoint. Explicit map prevents a
+# future endpoint addition from inheriting the wrong default.
+_PERIOD_TYPE_BY_ENDPOINT: dict[FundamentalsEndpoint, str] = {
+    FundamentalsEndpoint.INCOME_QUARTER: "Q",
+    FundamentalsEndpoint.INCOME_ANNUAL: "A",
+    FundamentalsEndpoint.KEY_METRICS_ANNUAL: "A",
+    FundamentalsEndpoint.RATIOS_ANNUAL: "A",
+}
 
 
 def _period_type_for(endpoint: FundamentalsEndpoint) -> str:
     """Q for quarterly endpoints, A for annual."""
-    return "A" if endpoint == FundamentalsEndpoint.INCOME_ANNUAL else "Q"
+    return _PERIOD_TYPE_BY_ENDPOINT[endpoint]
 
 
 def _pit_anchor(

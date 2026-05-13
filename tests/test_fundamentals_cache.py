@@ -92,13 +92,13 @@ def test_income_annual_period_type_is_annual(tmp_path: Path) -> None:
     assert loaded["period_type"].to_list() == ["A"]
 
 
-def test_metrics_quarter_roundtrip(tmp_path: Path) -> None:
+def test_metrics_annual_roundtrip(tmp_path: Path) -> None:
     km = KeyMetric(
         symbol="AAPL",
-        period_end=date(2024, 3, 31),
-        period="Q1",
+        period_end=date(2023, 12, 31),
+        period="FY",
         roe=0.31,
-        accepted_date=datetime(2024, 5, 2, tzinfo=UTC),
+        accepted_date=datetime(2024, 3, 1, tzinfo=UTC),
         debt_to_equity=1.5,
         gross_profit_margin=0.45,
         operating_profit_margin=0.30,
@@ -108,23 +108,65 @@ def test_metrics_quarter_roundtrip(tmp_path: Path) -> None:
     )
     rows = metrics_to_rows(
         [km],
-        endpoint=FundamentalsEndpoint.KEY_METRICS_QUARTER,
+        endpoint=FundamentalsEndpoint.KEY_METRICS_ANNUAL,
         fetched_at=datetime(2024, 6, 1, tzinfo=UTC),
     )
     frame = metrics_rows_to_frame(rows)
-    write(tmp_path, FundamentalsEndpoint.KEY_METRICS_QUARTER, "AAPL", frame)
+    write(tmp_path, FundamentalsEndpoint.KEY_METRICS_ANNUAL, "AAPL", frame)
 
-    loaded = load(tmp_path, FundamentalsEndpoint.KEY_METRICS_QUARTER, "AAPL")
+    loaded = load(tmp_path, FundamentalsEndpoint.KEY_METRICS_ANNUAL, "AAPL")
     assert dict(loaded.schema) == KEY_METRICS_COLUMNS
     assert loaded.height == 1
     assert loaded["roe"].to_list() == [0.31]
     assert loaded["debt_to_equity"].to_list() == [1.5]
+    assert loaded["period_type"].to_list() == ["A"]
+
+
+def test_ratios_annual_roundtrip(tmp_path: Path) -> None:
+    km = KeyMetric(
+        symbol="AAPL",
+        period_end=date(2023, 12, 31),
+        period="FY",
+        roe=None,
+        accepted_date=datetime(2024, 3, 1, tzinfo=UTC),
+        debt_to_equity=1.4,
+        gross_profit_margin=0.46,
+    )
+    rows = metrics_to_rows(
+        [km],
+        endpoint=FundamentalsEndpoint.RATIOS_ANNUAL,
+        fetched_at=datetime(2024, 6, 1, tzinfo=UTC),
+    )
+    write(
+        tmp_path,
+        FundamentalsEndpoint.RATIOS_ANNUAL,
+        "AAPL",
+        metrics_rows_to_frame(rows),
+    )
+    loaded = load(tmp_path, FundamentalsEndpoint.RATIOS_ANNUAL, "AAPL")
+    assert loaded["period_type"].to_list() == ["A"]
+    assert loaded["debt_to_equity"].to_list() == [1.4]
 
 
 def test_load_missing_returns_empty_with_schema(tmp_path: Path) -> None:
     out = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "ZZZZ")
     assert out.is_empty()
     assert dict(out.schema) == INCOME_COLUMNS
+
+
+def test_endpoint_enum_starter_inventory_only() -> None:
+    """PR12.1 guard: enum must only contain endpoints available on FMP
+    Starter. `?period=quarter` on key-metrics / ratios returns 402.
+    """
+    values = {e.value for e in FundamentalsEndpoint}
+    assert values == {
+        "income_quarter",
+        "income_annual",
+        "key_metrics_annual",
+        "ratios_annual",
+    }
+    assert "key_metrics_quarter" not in values
+    assert "ratios_quarter" not in values
 
 
 # --- PIT fallback ------------------------------------------------------------

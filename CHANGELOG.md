@@ -4,7 +4,86 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
-## [Unreleased] — PR12: sync_fundamentals + per-endpoint cache
+## [Unreleased] — PR12.1: FMP Starter endpoint matrix (hotfix on PR12)
+
+VPS smoke against the merged PR12 surfaced HTTP 402 (`Premium Query
+Parameter`) on `/key-metrics?period=quarter` and `/ratios?period=quarter`
+under the FMP Starter $29/mo plan. PR12 had assumed quarter availability
+for those endpoints — my spec error, I should have curl-verified the
+endpoint matrix against the actual plan before shipping. Hotfix:
+
+### Fixed
+
+- `FundamentalsEndpoint` enum trimmed to the Starter-available set:
+  `INCOME_QUARTER`, `INCOME_ANNUAL`, `KEY_METRICS_ANNUAL`,
+  `RATIOS_ANNUAL`. The `KEY_METRICS_QUARTER` and `RATIOS_QUARTER`
+  members are gone. No `__all__` consumers outside
+  `scripts/sync_fundamentals.py` and the cache tests, so no
+  downstream churn.
+- `_period_type_for` now reads from an explicit
+  `_PERIOD_TYPE_BY_ENDPOINT` map so future endpoints can't silently
+  inherit the wrong default.
+- `scripts/sync_fundamentals.py` rewritten around a tuple
+  `ENDPOINT_PLAN: ((endpoint, fetcher), ...)`. Each endpoint runs through
+  `_sync_one_endpoint` with its own try/except. **A failure on one
+  endpoint can no longer abort the others for the same symbol.** This
+  was a regression risk under PR12's flat `_sync_one_symbol` body where
+  the four endpoint calls shared one try/except.
+- Summary log now distinguishes `n_symbols_fully_ok`,
+  `n_symbols_partial` (some endpoints succeeded, some failed), and
+  `n_symbols_fully_failed`. Per-endpoint error counts go into
+  `endpoint_error_counts`. Exit code 0 iff `n_symbols_fully_failed == 0`.
+
+### Added
+
+- `tests/test_sync_fundamentals_isolation.py` — pytest-httpx mock that
+  returns 402 on one endpoint and 200 on three others; asserts the
+  cache has rows for the three good endpoints, empty for the failing
+  one, and the `errors` dict carries the 402 reason.
+- `tests/test_fundamentals_cache.py` additions:
+  - `test_metrics_annual_roundtrip` and `test_ratios_annual_roundtrip`
+    replacing the now-deleted quarter variants.
+  - `test_endpoint_enum_starter_inventory_only` — explicit guard against
+    accidentally re-adding the 402-prone quarter members.
+
+### Unchanged
+
+- PIT contract: every row stores `acceptedDate`, falls back to
+  `period_end + 45 days` with `pit_estimated=True` when FMP omits it.
+- Restatement preservation contract: dedup key keeps both rows; PR13
+  `fundamentals.as_of` does the latest-accepted lookup and tiebreaks
+  `pit_estimated=False` over `True`.
+- `FMPClient.key_metrics_annual` / `ratios_annual` thin wrappers (which
+  PR12 added) are now the canonical call path from `sync_fundamentals`.
+- VPS state: existing `data/fundamentals/{income_quarter,income_annual}`
+  parquet files remain valid. Re-running `sync_fundamentals` after the
+  hotfix populates the two new `*_annual` directories and skips any
+  rebuild of the income endpoints.
+
+### Not in scope
+
+- `key-metrics-ttm` and `ratios-ttm` (snapshot endpoints, also free on
+  Starter) are useful for live forward gates in Phase 5 but are not
+  PIT-history and therefore not for backtest. Separate PR when live
+  trading lands.
+- FMP plan upgrade. Defer until PR13 baseline data tells us whether the
+  missing quarterly margin signal materially hurts Calmar.
+
+### GATE for this hotfix
+
+1. VPS smoke on 10 symbols: `n_err_fully=0`, 4 endpoint directories
+   populate.
+2. Full sync 5748 symbols: ≥95% of symbols with ≥4 quarters of
+   non-estimated `acceptedDate` in `income_quarter` (the same metric as
+   PR12 since quarterly income is unchanged).
+
+### Local validation
+
+- `ruff check` + `ruff format --check`: clean
+- `mypy --strict`: 55 source files, no issues
+- `pytest`: 164 passed (+3 vs PR12), coverage 90.78%
+
+## [pr12] — PR12: sync_fundamentals + per-endpoint cache
 
 Fourth of five PRs along the Phase 3 critical path. Adds the data layer
 for C/A/I gates: income statements, key-metrics, ratios cached per
