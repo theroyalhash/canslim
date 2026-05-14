@@ -4,6 +4,55 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR17: Revert O'Neill A1 exception clause (system code)
+
+Project law: the code in `src/` must implement literal CAN SLIM (PR13
+baseline). Parameter experiments live ONLY in `config/canon_overrides*.yaml`
+via the generic merge mechanism. PR15 violated that law by introducing
+the O'Neill exception clause as new code under the cover of "override
+mechanism". PR17 separates the two cleanly.
+
+### Removed (specific PR15 O'Neill code)
+
+- `canslim.data.fundamentals.evaluate_a1_o_neill()` function.
+- `canslim.data.fundamentals.A1Result` dataclass.
+- `canslim.data.fundamentals.MIN_ANNUAL_ROWS_FOR_5Y_EXCEPTION` constant.
+- Routing branch in `canslim.strategy.gates.evaluate_a` (the
+  `if canon.a.max_negative_years_in_5y > 0` path); the literal
+  `annual_eps_cagr_3y` path is now the only A1 codepath.
+- `max_negative_years_in_5y` and `require_recent_high_year` fields from
+  `canslim.strategy.canon_view._AGate`.
+- Both additive keys from `canslim.config._ADDITIVE_OVERRIDE_KEYS` (set is
+  now empty by convention).
+- Active entries in `config/canon_overrides.yaml` (file kept as a
+  comment-only placeholder so the merge path stays exercised).
+- `tests/test_a1_o_neill_exception.py` deleted in full.
+
+### Kept (generic override infrastructure)
+
+- `canslim.config.load_canon()` shallow-merge of `canon_overrides.yaml`
+  on top of `canon.yaml` (canonical-key overrides path).
+- `canslim.config.load_canon_pure()`.
+- `_ADDITIVE_OVERRIDE_KEYS` whitelist mechanism (empty set now, ready to
+  accept future additive keys with paired `docs/canon-changes.md` entry).
+- Forcing-function test that any additive key must appear in
+  `docs/canon-changes.md` before being added to the whitelist.
+- `tests/test_config_overrides.py` updated to cover the generic merge
+  with a canonical-key fixture instead of the removed O'Neill keys.
+
+### Behaviour
+
+After merge, system behaviour equals PR13 baseline byte-identical. The
+backtest will return to 0-trade output until a future PR ships an
+experiment via canonical-key overrides (e.g. relaxing
+`a1_require_all_positive` or adjusting `a1_min_eps_cagr_3y`).
+
+### CI
+
+- 220 tests pass (was 221 in PR15; eight A1-specific tests removed,
+  seven `test_config_overrides` tests rewritten on canonical-key fixture).
+- `make ci-local` green on pinned `ruff==0.8.6`, `mypy==1.14.1`.
+
 ## [Unreleased] — PR15: Canon override mechanism + O'Neill A1 exception clause
 
 Phase 3 backtest on PR13 HEAD produced 0 trades across the 4,916-symbol

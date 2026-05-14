@@ -38,12 +38,13 @@ class CanonVersion(BaseModel):
 # legal in canon_overrides.yaml. Each key MUST be documented in
 # docs/canon-changes.md before being added here. Order is irrelevant; the
 # whitelist is a set.
-_ADDITIVE_OVERRIDE_KEYS: frozenset[str] = frozenset(
-    {
-        "a1_max_negative_years_in_5y",
-        "a1_require_recent_high_year",
-    }
-)
+#
+# After PR17 revert: empty by convention. All operational experiments use
+# existing canon.yaml keys (override path through canonical names like
+# `min_eps_cagr_3y` and `require_all_positive`). This whitelist exists to
+# permit FUTURE additive keys; adding one requires the paired entry in
+# docs/canon-changes.md (forcing function lives in test_config_overrides).
+_ADDITIVE_OVERRIDE_KEYS: frozenset[str] = frozenset()
 
 
 def load_yaml(path: Path) -> dict[str, Any]:

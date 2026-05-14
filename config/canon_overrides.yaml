@@ -11,10 +11,9 @@
 #     _ADDITIVE_OVERRIDE_KEYS in canslim/config.py.
 #   - When this file is absent or empty, load_canon() returns pure canon
 #     and behaves exactly as PR13.
-
-# --- A1 (annual earnings) O'Neill exception clause ---
-# Permits ONE negative year in the trailing 5 years if the most recent
-# fiscal year is at a new high. Source: O'Neill book, transcribed at
-# https://github.com/ssshah86/CAN-SLIM-screener.
-a1_max_negative_years_in_5y: 1
-a1_require_recent_high_year: true
+#
+# Current state (after PR17 revert): no active overrides. This file is a
+# placeholder so the infra path (canslim.config.load_canon merge) stays
+# exercised by tests, and so future experiments have an obvious landing
+# spot. Add operational deviations by uncommenting / inserting keys that
+# already exist in canon.yaml (e.g. `min_eps_cagr_3y`).
