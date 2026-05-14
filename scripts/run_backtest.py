@@ -27,6 +27,7 @@ Phase 3 GATE thresholds:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -219,6 +220,38 @@ def _write_report(
 
 
 # ---------------------------------------------------------------------------
+# Override-file resolution
+# ---------------------------------------------------------------------------
+
+OVERRIDES_ENV_VAR = "CANSLIM_OVERRIDES"
+
+
+def _resolve_overrides_path() -> Path | None:
+    """Resolve override path from the `CANSLIM_OVERRIDES` env var.
+
+    Returns:
+      - `None` when the env var is unset or empty. `load_canon()` then
+        falls back to its default behaviour: reads
+        `config/canon_overrides.yaml` if it exists, otherwise pure canon.
+      - `Path(env_value)` when the env var is set AND the file exists.
+        `load_canon()` will use that file explicitly.
+
+    Raises:
+      FileNotFoundError when the env var is set but points at a missing
+      file. We intentionally fail loud here: silently falling back to
+      default canon during an experiment run would invalidate the result
+      without anyone noticing.
+    """
+    env = os.environ.get(OVERRIDES_ENV_VAR, "").strip()
+    if not env:
+        return None
+    path = Path(env)
+    if not path.is_file():
+        raise FileNotFoundError(f"{OVERRIDES_ENV_VAR} points to non-existent file: {path}")
+    return path
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -226,7 +259,11 @@ def _write_report(
 def main(argv: list[str] | None = None) -> int:
     load_env()
     args = _parse_args(argv)
-    canon_raw = load_canon()
+    overrides_path = _resolve_overrides_path()
+    # Single audit line at the top of the run log so `runs/<hN>.log` makes
+    # it trivial to confirm which override file (if any) was active.
+    print("[overrides] using " f"{overrides_path if overrides_path is not None else 'default'}")
+    canon_raw = load_canon(overrides_path=overrides_path)
     canon = CanonView.from_dict(canon_raw)
     symbols = _load_symbols(args.universe)
     if not symbols:

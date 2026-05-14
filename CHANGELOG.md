@@ -4,6 +4,54 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR19: experiment pipeline doc + CANSLIM_OVERRIDES env var
+
+Two tightly-coupled additions on top of the PR17 baseline:
+
+### Added
+
+- `docs/experiment-pipeline.md` — formal pipeline for shipping parameter
+  experiments. Codifies the project law (no `src/` changes for
+  experiments), the PR13 baseline numbers, the four-stage funnel (Stage 1
+  diag → Stage 2 1-year sample → Stage 3 OOS → Stage 4 full), the H1–H5
+  hypothesis backlog with override keys, the new-hypothesis protocol,
+  stop-criteria, and operational discipline (override files not
+  committed, nohup, `runs/<hN>_*.md`). Cross-references the env-var
+  activation path below.
+- `CANSLIM_OVERRIDES` environment variable in `scripts/run_backtest.py`:
+  - Unset or empty — unchanged behaviour (reads
+    `config/canon_overrides.yaml` if present, else pure canon).
+  - Set to a path that exists — `load_canon(overrides_path=<env>)` is
+    called explicitly, so experiments can swap override files without
+    touching code or the default override file.
+  - Set to a path that does NOT exist — raises `FileNotFoundError` at
+    startup. No silent fallback; we never invalidate an experiment run
+    by quietly switching to defaults.
+  - Audit line `[overrides] using <path or "default">` is printed to
+    stdout at run start, so `runs/<hN>.log` makes the active canon
+    obvious without grep.
+- `tests/test_run_backtest_overrides.py` — 7 cases covering env-var
+  resolution (unset / empty / whitespace / valid file / missing file),
+  a smoke test that wires resolution through `load_canon()` against a
+  tmp_path canon + override pair, and stdout-contract assertions for
+  the audit log line.
+
+### Not changed
+
+- No CLI flag for the override path. Env var is sufficient for the
+  nohup-chained experiment runner and keeps the surface small. If a
+  flag becomes useful later, ship it as a separate mini-PR.
+- `canslim.config.load_canon()` signature already accepts
+  `overrides_path` keyword — we did not change it.
+- Diag scripts are inline Python; they call `load_canon(overrides_path=)`
+  directly and don't need the env-var path.
+
+### CI
+
+- `make ci-local` green on pinned ruff 0.8.6 + mypy 1.14.1.
+- 220 tests pass (213 from PR17 + 7 new env-var tests).
+- Coverage 87.37%.
+
 ## [Unreleased] — PR17: Revert O'Neill A1 exception clause (system code)
 
 Project law: the code in `src/` must implement literal CAN SLIM (PR13
