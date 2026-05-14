@@ -7,6 +7,7 @@ from datetime import date, timedelta
 import polars as pl
 import pytest
 
+from canslim._typing_helpers import to_date
 from canslim.config import load_canon
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.portfolio import (
@@ -34,7 +35,7 @@ def _bars(
     start_close: float = 100.0,
     slope: float = 0.001,
 ) -> pl.DataFrame:
-    rows = []
+    rows: list[dict[str, object]] = []
     d = date(2024, 1, 2)
     close = start_close
     while len(rows) < n:
@@ -115,7 +116,7 @@ def test_plan_exits_hits_hard_stop_at_negative_7pct(canon: CanonView) -> None:
     )
     orders = plan_exits(
         portfolio=pf,
-        bar_date=bars["bar_date"].max(),
+        bar_date=to_date(bars["bar_date"].max()),
         bars_by_symbol={"AAA": bars},
         canon=canon,
     )

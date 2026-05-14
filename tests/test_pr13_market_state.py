@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
+from canslim._typing_helpers import to_date
 from canslim.strategy.market_state import (
     DD_DROP_THRESHOLD,
     compute_market_state,
@@ -18,7 +19,7 @@ _DD_BAR_INDEX = 150
 def _synthetic_spy(n_calendar: int = 300, base: float = 400.0) -> pl.DataFrame:
     """SPY-like rising series with a single distribution day at _DD_BAR_INDEX."""
     start = date(2018, 1, 2)
-    rows = []
+    rows: list[dict[str, object]] = []
     price = base
     for i in range(n_calendar):
         d = start + timedelta(days=i)
@@ -75,8 +76,7 @@ def test_snapshot_allows_entries_when_above_sma_and_low_dd() -> None:
     spy = _synthetic_spy(n_calendar=400)
     out = compute_market_state(spy)
     # Final bar should be far above the rising 200-SMA and have low DD count.
-    last = out["bar_date"].max()
-    assert last is not None
+    last = to_date(out["bar_date"].max())
     snap = snapshot_for(out, last)
     assert snap is not None
     assert snap.above_sma200 is True

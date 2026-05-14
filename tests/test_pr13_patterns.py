@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
+from canslim._typing_helpers import to_date
 from canslim.strategy.patterns import (
     PATTERN_CUP_HANDLE,
     PATTERN_FLAT_BASE,
@@ -22,7 +23,7 @@ from canslim.strategy.patterns import (
 def _build_bars(prices: list[float]) -> pl.DataFrame:
     """Construct a bars frame from a list of closes (one per trading day)."""
     start = date(2020, 1, 2)
-    rows = []
+    rows: list[dict[str, object]] = []
     d = start
     for px in prices:
         while d.weekday() >= 5:
@@ -70,8 +71,7 @@ def _flat_base_prices() -> list[float]:
 
 def test_detect_cup_with_handle_on_synthetic() -> None:
     bars = _build_bars(_cup_with_handle_prices())
-    last = bars["bar_date"].max()
-    assert last is not None
+    last = to_date(bars["bar_date"].max())
     match = detect_cup_with_handle(bars, bar_date=last)
     assert match is not None
     assert match.pattern == PATTERN_CUP_HANDLE
@@ -80,8 +80,7 @@ def test_detect_cup_with_handle_on_synthetic() -> None:
 
 def test_detect_flat_base_on_synthetic() -> None:
     bars = _build_bars(_flat_base_prices())
-    last = bars["bar_date"].max()
-    assert last is not None
+    last = to_date(bars["bar_date"].max())
     match = detect_flat_base(bars, bar_date=last)
     assert match is not None
     assert match.pattern == PATTERN_FLAT_BASE
@@ -89,8 +88,7 @@ def test_detect_flat_base_on_synthetic() -> None:
 
 def test_detect_any_prefers_cup_when_both_present() -> None:
     bars = _build_bars(_cup_with_handle_prices())
-    last = bars["bar_date"].max()
-    assert last is not None
+    last = to_date(bars["bar_date"].max())
     match = detect_any(bars, bar_date=last)
     assert match is not None
     assert match.pattern == PATTERN_CUP_HANDLE
@@ -98,8 +96,7 @@ def test_detect_any_prefers_cup_when_both_present() -> None:
 
 def test_stub_detectors_return_none() -> None:
     bars = _build_bars([100.0] * 60)
-    last = bars["bar_date"].max()
-    assert last is not None
+    last = to_date(bars["bar_date"].max())
     assert detect_vcp(bars, bar_date=last) is None
     assert detect_double_bottom(bars, bar_date=last) is None
     assert detect_three_week_tight(bars, bar_date=last) is None
@@ -108,8 +105,7 @@ def test_stub_detectors_return_none() -> None:
 
 def test_detect_any_returns_none_on_flat_uneventful_series() -> None:
     bars = _build_bars([100.0 + i * 0.001 for i in range(40)])
-    last = bars["bar_date"].max()
-    assert last is not None
+    last = to_date(bars["bar_date"].max())
     match = detect_any(bars, bar_date=last)
     # Drift series rarely qualifies; depending on the FLAT_MAX_DEPTH it can
     # match as a flat base. Acceptable either way \u2014 just must not raise.
