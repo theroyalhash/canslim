@@ -66,6 +66,24 @@ AAII March 2026 article. See `docs/canon-changes.md` for full rationale.
 - ruff + ruff format + mypy --strict green.
 - canon.yaml is NOT modified.
 
+## [Unreleased] — PR13.1: docstring fixes on PR13 (no code change)
+
+Review feedback on the merged PR13: two docstrings drifted from the code.
+Docstring-only patch, no runtime behaviour change.
+
+### Fixed
+
+- `patterns.detect_flat_base` docstring — wrote `[25, 50]` for the base
+  length range. Code uses `FLAT_MAX_BARS = 35` (canon `max_weeks = 7`).
+  Rewritten to reference the named constants + canon path so future canon
+  changes update the docstring implicitly.
+- `strategy` module docstring — listed canon `e1..e8` as the evaluation
+  order. The runtime order inside `plan_exits` is
+  `e1 -> e3 -> e2 -> e4 -> e5` (cheapest / highest-impact first). Split
+  the docstring into two blocks: canonical numbering (kept) and runtime
+  evaluation order (new). The `reason` string IDs still match canon
+  numbering so downstream aggregation by reason prefix is unchanged.
+
 ## [Unreleased] — PR13: Phase 3 event-driven backtest engine
 
 Delivers the full Phase 3 stack: PIT-correct fundamentals snapshot, M/C/A/N/S/L/I

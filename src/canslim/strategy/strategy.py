@@ -10,7 +10,7 @@ All planners are pure functions over portfolio state + market snapshot
 + canon. They return `Order` objects that the engine fills on the NEXT
 trading day's open (per PR13 fill semantics).
 
-Exit hierarchy ordering (canon `exits.e1..e8`):
+Canon exit hierarchy (`canon.exits.e1..e8`, numeric ID -> definition):
   e1 hard stop          -7% from weighted-avg entry on a daily close
   e2 trail              after +20%, close < 10WMA - 3% with vol confirm
   e3 partial profit     +20% within 15 days -> sell 50% (one-shot)
@@ -20,8 +20,22 @@ Exit hierarchy ordering (canon `exits.e1..e8`):
   e7 earnings blackout  T-2 (skipped in PR13: no earnings calendar)
   e8 cooldown blacklist 30 days after a hard stop (handled by Portfolio)
 
+Runtime evaluation order inside `plan_exits` (not the same as the
+canonical numbering above; we evaluate the cheapest / highest-impact
+checks first so a fast exit short-circuits the rest):
+
+  1. e1 hard stop      (catastrophic loss, always wins)
+  2. e3 partial profit (one-shot +20% lock; pre-empts trail/climax)
+  3. e2 trail          (only meaningful once high_water >= 20%)
+  4. e4 climax         (top-out detection)
+  5. e5 time stop      (slow fail mode)
+
 Each exit returns a distinct `reason` code so the metrics report can
 attribute trade outcomes.
+
+The canonical e1..e8 IDs are preserved in the `reason` strings even
+when runtime order differs; downstream aggregations group by reason
+prefix, not evaluation order.
 """
 
 from __future__ import annotations
