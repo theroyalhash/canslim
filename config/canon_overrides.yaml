@@ -1,0 +1,20 @@
+# Operational overrides on top of canon.yaml literal.
+#
+# config/canon.yaml represents O'Neill literal canon ("north star") and is
+# IMMUTABLE across feature PRs. Operational deviations live here.
+#
+# Rules:
+#   - Each override MUST be justified in docs/canon-changes.md with a
+#     primary source citation.
+#   - Override keys are validated by canslim.config: unknown keys raise
+#     ValueError. Adding a new additive key requires extending
+#     _ADDITIVE_OVERRIDE_KEYS in canslim/config.py.
+#   - When this file is absent or empty, load_canon() returns pure canon
+#     and behaves exactly as PR13.
+
+# --- A1 (annual earnings) O'Neill exception clause ---
+# Permits ONE negative year in the trailing 5 years if the most recent
+# fiscal year is at a new high. Source: O'Neill book, transcribed at
+# https://github.com/ssshah86/CAN-SLIM-screener.
+a1_max_negative_years_in_5y: 1
+a1_require_recent_high_year: true

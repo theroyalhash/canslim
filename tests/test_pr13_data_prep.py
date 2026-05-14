@@ -36,7 +36,11 @@ def _bundle(symbol: str, dates: list[date], close: float = 100.0) -> SymbolBundl
 
 
 def test_passes_universe_numeric_filters_short_history() -> None:
-    row = {"close": 5.0, "dollar_volume_50d": 10_000_000.0, "avg_shares_50d": 100_000.0}
+    row: dict[str, object] = {
+        "close": 5.0,
+        "dollar_volume_50d": 10_000_000.0,
+        "avg_shares_50d": 100_000.0,
+    }
     assert (
         passes_universe_numeric(
             bar_date=date(2024, 1, 2),
@@ -50,7 +54,7 @@ def test_passes_universe_numeric_filters_short_history() -> None:
 
 
 def test_passes_universe_numeric_accepts_above_thresholds() -> None:
-    row = {
+    row: dict[str, object] = {
         "close": 50.0,
         "dollar_volume_50d": 50_000_000.0,
         "avg_shares_50d": 1_000_000.0,

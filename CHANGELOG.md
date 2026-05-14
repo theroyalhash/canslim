@@ -4,6 +4,68 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR15: Canon override mechanism + O'Neill A1 exception clause
+
+Phase 3 backtest on PR13 HEAD produced 0 trades across the 4,916-symbol
+universe for 2017-2022 IS / 2023-2026 OOS. Diagnostic confirmed the literal
+3-year-all-positive A1 rule eliminates the majority of the universe whenever
+the lookback includes FY2020 (COVID negative-EPS year). The O'Neill book
+contains an explicit exception clause that our PR13 implementation did not
+apply, so PR13 was stricter than the canon it claimed to follow.
+
+### Added
+
+- `config/canon_overrides.yaml` — operational deviations from O'Neill
+  literal. canon.yaml stays IMMUTABLE.
+- `canslim.config._ADDITIVE_OVERRIDE_KEYS` — explicit whitelist for
+  override keys that are not in canon.yaml. Unknown keys raise ValueError
+  at load time. Type mismatches against canon also fail loud.
+- `canslim.config.load_canon_pure()` — returns canon.yaml without any
+  overrides. For tooling/diff display.
+- `canslim.data.fundamentals.evaluate_a1_o_neill()` + `A1Result` — pure
+  function implementing the exception clause. Returns `A1Result(passed,
+  reason, cagr)` with stable fail-reason strings
+  (`a1.insufficient_5y_history`, `a1.too_many_negative_years_in_5y=<n>`,
+  `a1.not_recent_high`, `a1.cagr_base_negative`,
+  `a1.cagr_below_threshold=<value>`).
+- `canslim.strategy.canon_view._AGate` gains two fields:
+  `max_negative_years_in_5y: int = 0`, `require_recent_high_year: bool = False`.
+  Defaults preserve literal PR13 behaviour.
+- `docs/canon-changes.md` — documents every active override with primary
+  source citation. Adding a new override now requires a paired docs entry
+  (enforced by `tests/test_config_overrides.py::test_additive_override_keys_documented`).
+
+### Changed
+
+- `canslim.config.load_canon()` shallow-merges `canon_overrides.yaml` on top
+  of canon.yaml. Missing override file at default path -> pure canon (PR13
+  behaviour preserved). Explicit `overrides_path=<missing>` -> raises.
+- `canslim.strategy.gates.evaluate_a` routes A1 through
+  `evaluate_a1_o_neill` when `canon.a.max_negative_years_in_5y > 0`.
+  Otherwise the existing literal path (PR13) runs byte-identically.
+
+### Active overrides at PR15
+
+- `a1_max_negative_years_in_5y: 1`
+- `a1_require_recent_high_year: true`
+
+Source: O'Neill book, transcribed at
+https://github.com/ssshah86/CAN-SLIM-screener. Cross-referenced with
+AAII March 2026 article. See `docs/canon-changes.md` for full rationale.
+
+### Out of scope (deferred)
+
+- C2 acceleration soft mode (separate PR if needed).
+- A1 CAGR threshold 25% -> 20% (separate PR if backtest still under-fires).
+- Engine arch fix for IS/OOS unified run (warmup loss on OOS).
+
+### CI
+
+- 221 tests pass (204 prior + 17 new across
+  `tests/test_a1_o_neill_exception.py` and `tests/test_config_overrides.py`).
+- ruff + ruff format + mypy --strict green.
+- canon.yaml is NOT modified.
+
 ## [Unreleased] — PR13.1: docstring fixes on PR13 (no code change)
 
 Review feedback on the merged PR13: two docstrings drifted from the code.
