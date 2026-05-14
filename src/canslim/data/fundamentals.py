@@ -26,6 +26,7 @@ from canslim.data.fundamentals_cache import (
 # Minimum row counts for PIT computations (book canon).
 MIN_ANNUAL_ROWS_FOR_3Y_CAGR = 4  # 4 points -> 3 year-over-year spans
 MIN_QUARTERS_FOR_TTM_YOY = 8  # last 4 + prior 4
+MIN_ANNUAL_ROWS_FOR_5Y_EXCEPTION = 5  # O'Neill exception clause requires 5y EPS history
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +146,101 @@ def annual_eps_cagr_3y(
         return None
     cagr: float = ratio ** (1 / 3) - 1
     return cagr
+
+
+@dataclass(frozen=True, slots=True)
+class A1Result:
+    """Outcome of an A1 (annual earnings) gate evaluation.
+
+    `cagr` is the 3-year last-vs-first CAGR when computable, regardless of
+    whether the gate passed or failed at a later check. `None` means the
+    CAGR could not be computed at all (insufficient history or non-positive
+    base year).
+    """
+
+    passed: bool
+    reason: str
+    cagr: float | None
+
+
+def evaluate_a1_o_neill(  # noqa: PLR0911
+    annual: Sequence[IncomeStatement],
+    *,
+    bar_date: date,
+    max_negative_years_in_5y: int,
+    require_recent_high_year: bool,
+    min_cagr_3y: float,
+) -> A1Result:
+    """Evaluate the A1 gate under the O'Neill exception clause.
+
+    The O'Neill original book contains an explicit clause carved out of the
+    strict positive-streak requirement: 'One of the last 5 years can be down
+    if a new high is immediately reached.' Source: O'Neill book, transcribed
+    in https://github.com/ssshah86/CAN-SLIM-screener.
+
+    Cross-checked against the AAII March 2026 review of the seven CAN SLIM
+    attributes (https://insights.aaii.com/p/can-slim-seven-attributes-that-set)
+    which calls the multi-year positive streak 'the most stringent independent
+    filter' — stricter than O'Neill literal canon when applied without the
+    exception clause.
+
+    Rules (in order of evaluation):
+
+      1. Need >= 5 distinct annual rows with accepted_date <= bar_date,
+         else fail `a1.insufficient_5y_history`.
+      2. Count negatives in the 5-year window. If > `max_negative_years_in_5y`,
+         fail `a1.too_many_negative_years_in_5y=<count>`.
+      3. If `require_recent_high_year=True`, the most recent fiscal year EPS
+         must equal max(last 5 years EPS); else fail `a1.not_recent_high`.
+      4. CAGR is computed over the last 4 annual points (3 spans, identical
+         to literal canon math). The base year MUST be > 0; non-positive base
+         fails `a1.cagr_base_negative` (PR15 owner decision: do not slide the
+         window — the exception clause snaps the positive-streak rule, not the
+         3-year CAGR definition).
+      5. CAGR < `min_cagr_3y` fails `a1.cagr_below_threshold=<value>`. Otherwise
+         the gate passes with `reason='a1.pass'`.
+
+    Interaction with literal canon flags: when the engine reaches this
+    function, `canon.a.require_all_positive` is intentionally ignored — the
+    exception clause IS the replacement policy. See `docs/canon-changes.md`.
+    """
+    pts = _eligible_by_accepted(_as_eps_points(annual), bar_date=bar_date)
+    if len(pts) < MIN_ANNUAL_ROWS_FOR_5Y_EXCEPTION:
+        return A1Result(passed=False, reason="a1.insufficient_5y_history", cagr=None)
+
+    by_period = sorted(pts, key=lambda p: p.period_end)
+    last_5 = by_period[-MIN_ANNUAL_ROWS_FOR_5Y_EXCEPTION:]
+    negatives = sum(1 for p in last_5 if p.eps <= 0)
+    if negatives > max_negative_years_in_5y:
+        return A1Result(
+            passed=False,
+            reason=f"a1.too_many_negative_years_in_5y={negatives}",
+            cagr=None,
+        )
+
+    if require_recent_high_year:
+        recent = last_5[-1].eps
+        prior_max = max(p.eps for p in last_5[:-1])
+        if recent < prior_max:
+            return A1Result(passed=False, reason="a1.not_recent_high", cagr=None)
+
+    # CAGR over last 4 points (3 spans) — identical math to literal helper,
+    # but with explicit pass/fail reasons instead of an opaque None.
+    cagr_series = by_period[-4:]
+    first, last = cagr_series[0].eps, cagr_series[-1].eps
+    if first <= 0:
+        return A1Result(passed=False, reason="a1.cagr_base_negative", cagr=None)
+    ratio = float(last) / float(first)
+    if ratio <= 0:
+        return A1Result(passed=False, reason="a1.cagr_base_negative", cagr=None)
+    cagr_value = ratio ** (1 / 3) - 1
+    if cagr_value < min_cagr_3y:
+        return A1Result(
+            passed=False,
+            reason=f"a1.cagr_below_threshold={cagr_value:.4f}",
+            cagr=cagr_value,
+        )
+    return A1Result(passed=True, reason="a1.pass", cagr=cagr_value)
 
 
 def ttm_eps_yoy(
@@ -375,11 +471,13 @@ def annual_history(
 
 
 __all__ = [
+    "A1Result",
     "EPSPoint",
     "FundamentalsSnapshot",
     "annual_eps_cagr_3y",
     "annual_history",
     "as_of",
+    "evaluate_a1_o_neill",
     "latest_roe",
     "quarterly_eps_yoy",
     "quarterly_history",
