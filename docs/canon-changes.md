@@ -23,53 +23,35 @@ reference point for audit and diff.
 
 ## Active Overrides
 
-### 1. `a1_max_negative_years_in_5y: 1` + `a1_require_recent_high_year: true`
-
-**Replaces:** Literal 3-year all-positive enforcement
-(`a1_require_all_positive=true` over the trailing 3 fiscal years).
-
-**Effect:** Permits ONE negative year in the trailing 5-year EPS window IF
-the most recent fiscal year EPS is at a new high relative to the prior four
-years. CAGR over the trailing 3 years (4 annual data points, 3 spans) is
-still enforced against `a1_min_eps_cagr_3y` (canon 0.25).
-
-**Rationale:** This is O'Neill canon as written, not a relaxation. The
-original O'Neill book contains an explicit exception clause stating:
-
-> One of the last 5 years can be down if a new high is immediately reached.
-
-Our prior implementation (`a1_require_all_positive=true` on a 3-year window)
-was **stricter than O'Neill literal canon**. This override applies the
-exception clause as documented in the book.
-
-**Source:** O'Neill book, transcribed in
-[ssshah86/CAN-SLIM-screener](https://github.com/ssshah86/CAN-SLIM-screener).
-Cross-referenced with
-[AAII March 2026 article](https://insights.aaii.com/p/can-slim-seven-attributes-that-set),
-which notes the multi-year positive streak is "the most stringent independent
-filter" — i.e. literal strict-positive enforcement is stricter than the canon
-it claims to implement.
-
-**Backtest motivation:** Phase 3 backtest on PR13 HEAD `8af3c9e` produced 0
-trades across a 4,916-symbol PIT-clean universe over 2017-2022 IS. Diagnostic
-run `diag4` (May 2026) confirmed `a1.no_cagr` as the top fail category,
-primarily driven by FY2020 COVID negative-EPS rows for non-tech sectors.
-
-### Interaction with literal canon flags
-
-When `a1_max_negative_years_in_5y > 0`, `canon.a.require_all_positive` is
-intentionally **ignored** by `canslim.strategy.gates.evaluate_a`. The
-exception clause IS the replacement policy; running both gates serially
-would either contradict O'Neill (strict-positive wins) or double-count
-(both passed → same outcome as exception alone). The routing logic in
-`gates.evaluate_a` makes the choice explicit and the docstring on
-`canslim.data.fundamentals.evaluate_a1_o_neill` records the contract.
-
-**Added in:** PR15.
+(none — PR17 reverted PR15's O'Neill A1 additive override. The override
+mechanism remains in place; future experiments should override existing
+canonical keys from `canon.yaml` rather than introducing additive fields.)
 
 ## Removed / Reverted
 
-(none yet)
+### PR17 — Revert of PR15 O'Neill A1 exception clause (2026-05-14)
+
+Removed the two additive overrides shipped in PR15:
+
+- `a1_max_negative_years_in_5y`
+- `a1_require_recent_high_year`
+
+Along with the supporting system code in `canslim/data/fundamentals.py`
+(`evaluate_a1_o_neill`, `A1Result`), the routing branch in
+`canslim/strategy/gates.evaluate_a`, and the two new fields in
+`CanonView._AGate`.
+
+**Reasoning:** project law states that the system code in `src/` must
+implement literal CAN SLIM (PR13 baseline). Parameter experiments live
+ONLY in `config/canon_overrides*.yaml` via the generic merge mechanism.
+PR15 violated that law by introducing the exception clause as code in
+`src/`, presented as part of the override "mechanism". PR17 separates
+the two: the generic merge stays; the specific O'Neill code is gone.
+
+After this revert, system behaviour equals PR13 baseline byte-identical.
+Future experiments (including the O'Neill exception clause itself, if
+desired) must ship through `config/canon_overrides*.yaml` using keys
+that already exist in `canon.yaml`.
 
 ## Conventions for future additions
 

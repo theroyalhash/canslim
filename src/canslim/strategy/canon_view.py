@@ -27,31 +27,11 @@ class _CGate:
 
 @dataclass(frozen=True, slots=True)
 class _AGate:
-    """A-gate canon fields.
-
-    O'Neill exception clause (PR15) lives on two additional fields:
-
-      - `max_negative_years_in_5y`: when > 0, switches A1 to the 5-year
-        window with at most N negative years allowed. When 0 (canon
-        default), `require_all_positive` applies as in PR13.
-      - `require_recent_high_year`: only meaningful in exception mode; if
-        True, the most recent fiscal year EPS must be the highest of the
-        last 5 years.
-
-    Semantics: when `max_negative_years_in_5y > 0`, `require_all_positive`
-    is intentionally ignored. This is by design — the exception clause IS
-    the replacement policy. See `docs/canon-changes.md` and the docstring
-    on `canslim.data.fundamentals.evaluate_a1_o_neill` for the source.
-    """
-
     min_eps_cagr_3y: float
     require_all_positive: bool
     min_ttm_eps_yoy: float
     min_roe: float
     roe_fallback_to_ratios: bool
-    # PR15 additive overrides. Defaults = literal canon (no exception clause).
-    max_negative_years_in_5y: int = 0
-    require_recent_high_year: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,12 +193,6 @@ class CanonView:
                 min_ttm_eps_yoy=float(a["a2_min_ttm_eps_yoy"]),
                 min_roe=float(a["a3_min_roe"]),
                 roe_fallback_to_ratios=bool(a["a3_roe_fallback_to_ratios"]),
-                # PR15 additive overrides live at the top level of the merged
-                # canon dict (see canslim.config._validate_overrides). When the
-                # override file is absent or the key is missing, the defaults
-                # below preserve literal canon behaviour.
-                max_negative_years_in_5y=int(canon.get("a1_max_negative_years_in_5y", 0)),
-                require_recent_high_year=bool(canon.get("a1_require_recent_high_year", False)),
             ),
             n=_NGate(
                 lookback_days_52w=int(n["n1_lookback_days_52w"]),

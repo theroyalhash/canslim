@@ -26,7 +26,6 @@ from canslim.data.fmp_client import IncomeStatement, KeyMetric
 from canslim.data.fundamentals import (
     FundamentalsSnapshot,
     annual_eps_cagr_3y,
-    evaluate_a1_o_neill,
     latest_roe,
     quarterly_eps_yoy,
     quarterly_yoy_acceleration,
@@ -112,7 +111,7 @@ def evaluate_c(ctx: EntryContext, canon: CanonView) -> GateResult:  # noqa: PLR0
 # ---------------------------------------------------------------------------
 
 
-def evaluate_a(ctx: EntryContext, canon: CanonView) -> GateResult:  # noqa: PLR0911, PLR0912
+def evaluate_a(ctx: EntryContext, canon: CanonView) -> GateResult:  # noqa: PLR0911
     """A — 3yr CAGR >= a1, TTM YoY >= a2, ROE >= a3 (latest_roe by period_end).
 
     Multiple early-returns are intentional — each is a distinct failure
@@ -128,36 +127,20 @@ def evaluate_a(ctx: EntryContext, canon: CanonView) -> GateResult:  # noqa: PLR0
         return GateResult("A", False, "a.no_annual_income")
 
     annual_rows = _income_frame_to_records(annual)
-    # PR15: route A1 through the O'Neill exception clause when the override is
-    # active. Default (max_negative_years_in_5y == 0) = literal canon path.
-    if canon.a.max_negative_years_in_5y > 0:
-        a1 = evaluate_a1_o_neill(
-            annual_rows,
-            bar_date=ctx.bar_date,
-            max_negative_years_in_5y=canon.a.max_negative_years_in_5y,
-            require_recent_high_year=canon.a.require_recent_high_year,
-            min_cagr_3y=canon.a.min_eps_cagr_3y,
+    cagr = annual_eps_cagr_3y(
+        annual_rows,
+        bar_date=ctx.bar_date,
+        require_all_positive=canon.a.require_all_positive,
+    )
+    if cagr is None:
+        return GateResult("A", False, "a1.no_cagr")
+    if cagr < canon.a.min_eps_cagr_3y:
+        return GateResult(
+            "A",
+            False,
+            f"a1.cagr={cagr:.4f}<{canon.a.min_eps_cagr_3y:.2f}",
+            cagr,
         )
-        if not a1.passed:
-            return GateResult("A", False, a1.reason, a1.cagr)
-        cagr = a1.cagr
-        # Invariant: passed=True implies cagr is not None (set on the happy path).
-        assert cagr is not None
-    else:
-        cagr = annual_eps_cagr_3y(
-            annual_rows,
-            bar_date=ctx.bar_date,
-            require_all_positive=canon.a.require_all_positive,
-        )
-        if cagr is None:
-            return GateResult("A", False, "a1.no_cagr")
-        if cagr < canon.a.min_eps_cagr_3y:
-            return GateResult(
-                "A",
-                False,
-                f"a1.cagr={cagr:.4f}<{canon.a.min_eps_cagr_3y:.2f}",
-                cagr,
-            )
 
     if not quarterly.is_empty():
         q_rows = _income_frame_to_records(quarterly)
