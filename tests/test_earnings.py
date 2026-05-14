@@ -68,9 +68,9 @@ def test_in_blackout_no_upcoming_returns_false() -> None:
 
 
 def test_write_calendar_roundtrip(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    import polars as pl  # noqa: PLC0415
+    import polars as pl
 
-    from canslim.data.earnings import CALENDAR_COLUMNS, write_calendar  # noqa: PLC0415
+    from canslim.data.earnings import CALENDAR_COLUMNS, write_calendar
 
     cal = events_to_frame([EarningsEvent("AAPL", date(2024, 5, 2))])
     path = tmp_path / "earnings.parquet"
