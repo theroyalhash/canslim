@@ -42,12 +42,22 @@ uv venv .venv
 . .venv/bin/activate
 uv pip install -e ".[dev]"
 
-# Run the gates: ruff + mypy + pytest
-ruff check src tests
-ruff format --check src tests
-mypy
-pytest
+# Run the full CI suite locally (mirrors .github/workflows/ci.yml exactly):
+make ci-local
+
+# Individual steps if you only want one:
+make lint          # ruff check src tests
+make format-check  # ruff format --check src tests
+make typecheck     # mypy   (NO ARGS — see warning below)
+make test          # pytest -v
 ```
+
+**Important:** `mypy` must be invoked WITHOUT arguments. The scope is
+defined in `pyproject.toml` via `[tool.mypy] files = ["src", "tests"]`,
+and CI runs `mypy` exactly that way. Running `mypy src` locally silently
+skips test-file errors and is the reason PR13 / PR15 missed 27 pre-existing
+mypy issues that only surfaced on CI. Use `make typecheck` (or bare `mypy`)
+to stay in sync.
 
 ## Repository structure
 
