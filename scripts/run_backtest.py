@@ -29,7 +29,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 # Make `scripts._bootstrap` importable when invoked as `python -m scripts.run_backtest`.
@@ -47,6 +47,7 @@ from canslim.backtest.metrics import (
 from canslim.config import load_canon
 from canslim.strategy.canon_view import CanonView
 from scripts._bootstrap import load_env
+from scripts._provenance import render_provenance_block
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -65,7 +66,63 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--oos-end", required=True, type=date.fromisoformat)
     p.add_argument("--starting-equity", type=float, default=100_000.0)
     p.add_argument("--report-out", required=True, type=Path)
+    # PR21 additions:
+    p.add_argument(
+        "--skip-is",
+        action="store_true",
+        help=(
+            "Skip the in-sample window; only OOS is simulated. IS CLI args "
+            "are still required (schema) but ignored. The report writes "
+            "`IS: skipped (--skip-is)` and the Phase 3 GATE applies only to "
+            "OOS metrics (drift / total trade-count checks are then skipped)."
+        ),
+    )
+    p.add_argument(
+        "--holdout-start",
+        type=date.fromisoformat,
+        default=None,
+        help=(
+            "Inclusive start of the holdout window. When set, OOS is split: "
+            "the OOS report covers [oos-start, holdout-start - 1d]; a separate "
+            "Holdout section covers [holdout-start, holdout-end]. The engine "
+            "still runs ONE continuous simulation over [oos-start, oos-end] "
+            "so positions carry state across the boundary; the split happens "
+            "in the metrics layer only. Both --holdout-start and --holdout-end "
+            "must be supplied together."
+        ),
+    )
+    p.add_argument(
+        "--holdout-end",
+        type=date.fromisoformat,
+        default=None,
+        help="Inclusive end of the holdout window.",
+    )
     return p.parse_args(argv)
+
+
+def _validate_holdout(args: argparse.Namespace) -> None:
+    """Validate holdout window CLI inputs. Fails loud at startup.
+
+    Rules:
+      - Both --holdout-start and --holdout-end set, or neither. One alone is a typo.
+      - holdout must lie strictly inside [oos-start, oos-end].
+      - holdout-start <= holdout-end.
+    """
+    h_start = args.holdout_start
+    h_end = args.holdout_end
+    if (h_start is None) != (h_end is None):
+        raise ValueError(
+            "--holdout-start and --holdout-end must be supplied together " "(or both omitted)."
+        )
+    if h_start is None:
+        return
+    if h_start > h_end:
+        raise ValueError(f"--holdout-start ({h_start}) must be <= --holdout-end ({h_end}).")
+    if h_start < args.oos_start or h_end > args.oos_end:
+        raise ValueError(
+            f"holdout [{h_start}, {h_end}] must lie inside OOS "
+            f"[{args.oos_start}, {args.oos_end}]."
+        )
 
 
 def _load_symbols(path: Path) -> list[str]:
@@ -87,8 +144,13 @@ def _run_window(
     starting_equity: float,
     canon: CanonView,
     symbols: list[str],
-) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str]]:
-    """Run the engine over one window. Returns metrics + curve + audit lines."""
+) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
+    """Run the engine over one window.
+
+    Returns (metrics, equity_curve, audit_lines, portfolio). The portfolio
+    is returned alongside the curve so the caller can re-slice closed_trades
+    when splitting an OOS window into OOS + holdout.
+    """
     cfg = EngineConfig(
         cache_dir=cache_dir,
         start_date=start,
@@ -103,7 +165,45 @@ def _run_window(
         equity_curve=equity_curve,
         closed_trades=portfolio.closed_trades,
     )
-    return metrics, equity_curve, audit
+    return metrics, equity_curve, audit, portfolio
+
+
+def _split_oos_into_oos_and_holdout(
+    *,
+    equity_curve: list[tuple[date, float]],
+    portfolio: object,
+    holdout_start: date,
+) -> tuple[BacktestMetrics, BacktestMetrics]:
+    """Split a continuous OOS run into OOS (pre-holdout) + Holdout metrics.
+
+    The engine runs ONE simulation across `[oos-start, oos-end]` so positions
+    carry state across the boundary. Here we just re-slice the equity curve
+    and the closed-trades log by `holdout_start` and recompute metrics on
+    each slice independently.
+
+    Trades are attributed by `exit_date`: a trade that opens before the
+    boundary and exits after it counts toward Holdout. This matches the
+    "trades you would have seen had you only looked at the holdout window"
+    intuition.
+    """
+    pre_curve = [(d, e) for d, e in equity_curve if d < holdout_start]
+    hold_curve = [(d, e) for d, e in equity_curve if d >= holdout_start]
+    # portfolio.closed_trades is the source of truth; cast through getattr
+    # so this helper stays decoupled from the Portfolio dataclass import.
+    closed_trades = getattr(portfolio, "closed_trades", [])
+    pre_trades = [t for t in closed_trades if t.exit_date < holdout_start]
+    hold_trades = [t for t in closed_trades if t.exit_date >= holdout_start]
+    oos_metrics = compute_metrics(
+        window_label="OOS",
+        equity_curve=pre_curve,
+        closed_trades=pre_trades,
+    )
+    holdout_metrics = compute_metrics(
+        window_label="Holdout",
+        equity_curve=hold_curve,
+        closed_trades=hold_trades,
+    )
+    return oos_metrics, holdout_metrics
 
 
 # ---------------------------------------------------------------------------
@@ -143,14 +243,18 @@ _PHASE3_GATE_MIN_N_TRADES_TOTAL = 200
 _PHASE3_GATE_MIN_N_TRADES_OOS = 50
 
 
-def _gate_status(is_m: BacktestMetrics, oos_m: BacktestMetrics) -> tuple[bool, list[str]]:
-    """Phase 3 GATE check."""
+def _gate_status(
+    is_m: BacktestMetrics | None,
+    oos_m: BacktestMetrics,
+) -> tuple[bool, list[str]]:
+    """Phase 3 GATE check.
+
+    When `is_m is None` (--skip-is) the drift and total-trade-count checks
+    are reported as `skipped` and are not part of the pass/fail decision.
+    Only the OOS Calmar floor and OOS trade-count floor count in that mode.
+    """
     lines: list[str] = []
     calmar_oos_ok = oos_m.calmar >= _PHASE3_GATE_MIN_CALMAR_OOS
-    drift = abs(is_m.calmar - oos_m.calmar) / is_m.calmar if is_m.calmar > 0 else float("inf")
-    drift_ok = drift < _PHASE3_GATE_MAX_CALMAR_DRIFT
-    n_total = is_m.n_trades + oos_m.n_trades
-    n_total_ok = n_total >= _PHASE3_GATE_MIN_N_TRADES_TOTAL
     n_oos_ok = oos_m.n_trades >= _PHASE3_GATE_MIN_N_TRADES_OOS
 
     lines.append(
@@ -158,6 +262,23 @@ def _gate_status(is_m: BacktestMetrics, oos_m: BacktestMetrics) -> tuple[bool, l
         f"(>={_PHASE3_GATE_MIN_CALMAR_OOS} required) -> "
         f"{'PASS' if calmar_oos_ok else 'FAIL'}"
     )
+
+    if is_m is None:
+        lines.append("- Calmar drift = skipped (--skip-is)")
+        lines.append("- n_trades_total = skipped (--skip-is)")
+        lines.append(
+            f"- n_trades_OOS = {oos_m.n_trades} "
+            f"(>={_PHASE3_GATE_MIN_N_TRADES_OOS} required) -> "
+            f"{'PASS' if n_oos_ok else 'FAIL'}"
+        )
+        passed = calmar_oos_ok and n_oos_ok
+        return passed, lines
+
+    drift = abs(is_m.calmar - oos_m.calmar) / is_m.calmar if is_m.calmar > 0 else float("inf")
+    drift_ok = drift < _PHASE3_GATE_MAX_CALMAR_DRIFT
+    n_total = is_m.n_trades + oos_m.n_trades
+    n_total_ok = n_total >= _PHASE3_GATE_MIN_N_TRADES_TOTAL
+
     lines.append(
         f"- Calmar drift = {drift:.3f} "
         f"(<{_PHASE3_GATE_MAX_CALMAR_DRIFT} required) -> "
@@ -182,20 +303,36 @@ def _write_report(
     out_path: Path,
     *,
     canon_version: str,
-    is_metrics: BacktestMetrics,
+    is_metrics: BacktestMetrics | None,
     oos_metrics: BacktestMetrics,
-    is_audit: list[str],
+    holdout_metrics: BacktestMetrics | None,
+    is_audit: list[str] | None,
     oos_audit: list[str],
     args: argparse.Namespace,
+    provenance_block: str,
 ) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     passed, gate_lines = _gate_status(is_metrics, oos_metrics)
     parts: list[str] = []
     parts.append("# CAN SLIM Phase 3 Backtest Report\n")
+    # Provenance block first — self-auditing reports.
+    parts.append(provenance_block.rstrip())
+    parts.append("")
     parts.append(f"- canon.yaml version: `{canon_version}`")
-    parts.append(f"- IS window: {args.is_start} -> {args.is_end}")
+    if is_metrics is None:
+        parts.append("- IS window: skipped (--skip-is)")
+    else:
+        parts.append(f"- IS window: {args.is_start} -> {args.is_end}")
     parts.append(f"- Embargo: {args.embargo_start} -> {args.embargo_end}")
-    parts.append(f"- OOS window: {args.oos_start} -> {args.oos_end}")
+    if holdout_metrics is not None:
+        # OOS window in the report reflects the post-split range, not the raw
+        # CLI args. We compute the inclusive truncated end as one day before
+        # holdout-start.
+        oos_truncated_end = args.holdout_start - timedelta(days=1)
+        parts.append(f"- OOS window: {args.oos_start} -> {oos_truncated_end}")
+        parts.append(f"- Holdout window: {args.holdout_start} -> {args.holdout_end}")
+    else:
+        parts.append(f"- OOS window: {args.oos_start} -> {args.oos_end}")
     parts.append(f"- Warmup period: {WARMUP_TRADING_DAYS} trading bars")
     parts.append(f"- Starting equity: ${args.starting_equity:,.2f}")
     parts.append("")
@@ -204,13 +341,23 @@ def _write_report(
     parts.extend(gate_lines)
     parts.append("")
     parts.append("## Metrics\n")
-    parts.append(_format_metrics_table(is_metrics))
+    if is_metrics is None:
+        parts.append("### IS\n\nskipped (--skip-is)\n")
+    else:
+        parts.append(_format_metrics_table(is_metrics))
     parts.append("")
     parts.append(_format_metrics_table(oos_metrics))
     parts.append("")
+    if holdout_metrics is not None:
+        parts.append("## \U0001f512 HOLDOUT " "(do not look at until finalist selected)\n")
+        parts.append(_format_metrics_table(holdout_metrics))
+        parts.append("")
     parts.append("## IS audit lines\n")
     parts.append("```")
-    parts.extend(is_audit)
+    if is_audit is None:
+        parts.append("(skipped)")
+    else:
+        parts.extend(is_audit)
     parts.append("```\n")
     parts.append("## OOS audit lines\n")
     parts.append("```")
@@ -259,10 +406,11 @@ def _resolve_overrides_path() -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     load_env()
     args = _parse_args(argv)
+    _validate_holdout(args)
     overrides_path = _resolve_overrides_path()
     # Single audit line at the top of the run log so `runs/<hN>.log` makes
     # it trivial to confirm which override file (if any) was active.
-    print("[overrides] using " f"{overrides_path if overrides_path is not None else 'default'}")
+    print("[overrides] using " + (str(overrides_path) if overrides_path is not None else "default"))
     canon_raw = load_canon(overrides_path=overrides_path)
     canon = CanonView.from_dict(canon_raw)
     symbols = _load_symbols(args.universe)
@@ -270,16 +418,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: empty universe file {args.universe}", file=sys.stderr)
         return 2
 
-    is_metrics, _is_curve, is_audit = _run_window(
-        label="IS",
-        cache_dir=args.cache_dir,
-        start=args.is_start,
-        end=args.is_end,
-        starting_equity=args.starting_equity,
-        canon=canon,
-        symbols=symbols,
+    # Build the provenance block once: same canon dict, same args.
+    provenance = render_provenance_block(
+        canon_path=Path(__file__).resolve().parents[1] / "config" / "canon.yaml",
+        canon_dict=canon_raw,
+        overrides_path=overrides_path,
+        universe_path=args.universe,
+        argv=([sys.argv[0], *argv]) if argv is not None else sys.argv,
     )
-    oos_metrics, _oos_curve, oos_audit = _run_window(
+
+    is_metrics: BacktestMetrics | None
+    is_audit: list[str] | None
+    if args.skip_is:
+        is_metrics = None
+        is_audit = None
+    else:
+        is_metrics, _is_curve, is_audit, _is_portfolio = _run_window(
+            label="IS",
+            cache_dir=args.cache_dir,
+            start=args.is_start,
+            end=args.is_end,
+            starting_equity=args.starting_equity,
+            canon=canon,
+            symbols=symbols,
+        )
+
+    oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
         label="OOS",
         cache_dir=args.cache_dir,
         start=args.oos_start,
@@ -289,14 +453,26 @@ def main(argv: list[str] | None = None) -> int:
         symbols=symbols,
     )
 
+    holdout_metrics: BacktestMetrics | None = None
+    if args.holdout_start is not None:
+        # Re-slice the SAME continuous OOS run into OOS (pre-holdout) +
+        # Holdout. The engine ran one simulation; positions carry state.
+        oos_metrics, holdout_metrics = _split_oos_into_oos_and_holdout(
+            equity_curve=oos_curve,
+            portfolio=oos_portfolio,
+            holdout_start=args.holdout_start,
+        )
+
     _write_report(
         args.report_out,
         canon_version=canon.version,
         is_metrics=is_metrics,
         oos_metrics=oos_metrics,
+        holdout_metrics=holdout_metrics,
         is_audit=is_audit,
         oos_audit=oos_audit,
         args=args,
+        provenance_block=provenance,
     )
     print(f"report written: {args.report_out}")
     passed, _ = _gate_status(is_metrics, oos_metrics)

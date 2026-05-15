@@ -4,6 +4,91 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR21: pipeline hardening (provenance, --skip-is, --holdout, doc fixes)
+
+Follow-up on PR20. Closes #21. No `src/canslim/` behaviour changed; this
+is docs + `scripts/` infra.
+
+### Fixed
+
+- `docs/experiment-pipeline.md` rewritten end-to-end:
+  - **Override-key bug.** H1–H5 examples now use nested keys
+    (`a_gate:\n  a1_require_all_positive: false`) matching the actual
+    canon.yaml structure. Old flat keys were silently rejected by
+    `_ADDITIVE_OVERRIDE_KEYS` whitelist.
+  - **Sanity-check examples.** All `c['a']['require_all_positive']`
+    rewritten to `c['a_gate']['a1_require_all_positive']`. Same for
+    `min_eps_cagr_3y`.
+  - **Monkey-patch section removed.** PR20's `CANSLIM_OVERRIDES` env
+    var is now documented as the only activation path.
+
+### Added (docs)
+
+- Section `Pre-registration` formalising the `runs/<hN>_preregister.md`
+  contract: sha256 of override file, hypothesis statement, kill criteria
+  by stage, holdout-checkbox. File commits; thresholds frozen at
+  pre-registration time.
+- Section `Stage funnel semantics` separating Stage 1 (signal generation)
+  from Stage 2 (portfolio outcome) so Stage 2 fails do not get retro-
+  framed as Stage 1 fails.
+- `Stage 2 sample year` switched to two regimes (2018 volatile +
+  2021 trend).
+- `Classification B threshold` redefined as "dominant gate fail-reason
+  >= 2x next most frequent".
+- `runs/HYPOTHESES.md` register format described (append-only).
+
+### Added (infra)
+
+- `scripts/_provenance.py` — `render_provenance_block()` builds an
+  8-field Markdown header for every backtest report (timestamp UTC,
+  git SHA + clean flag, Python version, canon.yaml sha256, override
+  file + sha256, universe count + sha256, CLI args echo, effective
+  canon snapshot truncated to 60 lines).
+- `scripts/run_backtest.py --skip-is` flag. IS CLI args still required
+  (schema) but the IS run is skipped; report writes
+  `IS window: skipped (--skip-is)` and `### IS\n\nskipped`; Phase 3
+  GATE drops drift / total-trades checks for that run.
+- `scripts/run_backtest.py --holdout-start / --holdout-end` flags.
+  Validation rules:
+  - Both supplied together, or neither.
+  - holdout-start <= holdout-end.
+  - Holdout interval lies inside the OOS interval.
+  The engine runs ONE continuous simulation over `[oos-start, oos-end]`
+  so positions carry state across the boundary. The split into OOS
+  (truncated) + Holdout metrics happens post-fact in
+  `_split_oos_into_oos_and_holdout()` by re-slicing `equity_curve` and
+  `closed_trades` by `holdout-start`. Holdout section in the report is
+  prefixed with a lock emoji and the line "do not look at until
+  finalist selected".
+
+### Added (tests)
+
+- `tests/test_run_provenance.py` — 5 cases (8-field presence, git SHA
+  matches `git rev-parse HEAD`, canon sha256 matches independent
+  compute, CLI args echo, snapshot round-trips through `yaml.safe_load`).
+- `tests/test_run_backtest_skip_is.py` — 6 cases (argparse default,
+  flag-on, gate drops drift/total checks, gate still fails on OOS floor,
+  report renders skipped marker, report without flag renders both).
+- `tests/test_run_backtest_holdout.py` — 9 cases (neither flag, only
+  one flag x2, outside OOS, inverted range, valid combo, curve+trades
+  partition, simulation continuity preserved across boundary, report
+  shows locked-lid section with truncated OOS window).
+
+### Not changed
+
+- `src/canslim/` byte-identical to PR17. No engine, gates, or canon code
+  touched.
+- `load_canon()` signature unchanged.
+- `CANSLIM_OVERRIDES` env var logic unchanged.
+- `runs/<hN>_preregister.md` and `runs/HYPOTHESES.md` not auto-generated
+  — process files, filled by hand per the doc spec.
+
+### CI
+
+- 240 tests pass (was 220 in PR20; +20 across the three new test files).
+- `make ci-local` green on pinned ruff 0.8.6 + mypy 1.14.1.
+- Coverage 87.56%.
+
 ## [Unreleased] — PR19: experiment pipeline doc + CANSLIM_OVERRIDES env var
 
 Two tightly-coupled additions on top of the PR17 baseline:
