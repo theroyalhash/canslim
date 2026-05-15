@@ -159,7 +159,7 @@ def test_property_no_future_leak_quarterly_yoy(case: tuple[list[IncomeStatement]
     rows, bar_date = case
     yoy_full = quarterly_eps_yoy(rows, bar_date=bar_date)
     cutoff = datetime.combine(bar_date, datetime.max.time()).replace(tzinfo=UTC)
-    censored = [r for r in rows if r.accepted_date <= cutoff]
+    censored = [r for r in rows if r.accepted_date is not None and r.accepted_date <= cutoff]
     yoy_censored = quarterly_eps_yoy(censored, bar_date=bar_date)
     # Either both None, or numerically equal (within float tolerance).
     if yoy_full is None or yoy_censored is None:
@@ -177,7 +177,7 @@ def test_property_no_future_leak_ttm(case: tuple[list[IncomeStatement], date]) -
     rows, bar_date = case
     ttm_full = ttm_eps_yoy(rows, bar_date=bar_date)
     cutoff = datetime.combine(bar_date, datetime.max.time()).replace(tzinfo=UTC)
-    censored = [r for r in rows if r.accepted_date <= cutoff]
+    censored = [r for r in rows if r.accepted_date is not None and r.accepted_date <= cutoff]
     ttm_censored = ttm_eps_yoy(censored, bar_date=bar_date)
     if ttm_full is None or ttm_censored is None:
         assert ttm_full == ttm_censored
@@ -194,7 +194,7 @@ def test_property_no_future_leak_annual_cagr(case: tuple[list[IncomeStatement], 
     rows, bar_date = case
     full = annual_eps_cagr_3y(rows, bar_date=bar_date, require_all_positive=False)
     cutoff = datetime.combine(bar_date, datetime.max.time()).replace(tzinfo=UTC)
-    censored = [r for r in rows if r.accepted_date <= cutoff]
+    censored = [r for r in rows if r.accepted_date is not None and r.accepted_date <= cutoff]
     censored_res = annual_eps_cagr_3y(censored, bar_date=bar_date, require_all_positive=False)
     if full is None or censored_res is None:
         assert full == censored_res

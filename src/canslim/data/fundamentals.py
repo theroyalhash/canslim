@@ -43,6 +43,14 @@ def _as_eps_points(rows: Sequence[IncomeStatement]) -> list[EPSPoint]:
         v = r.eps_diluted if r.eps_diluted is not None else r.eps
         if v is None:
             continue
+        # accepted_date is Optional on the dataclass (PR26: FMP guard at the
+        # parse layer can produce None when FMP shipped non-credible data).
+        # In practice every IncomeStatement reaching us here was rehydrated
+        # from parquet, where `_pit_anchor` has already replaced None with
+        # the period_end + 45d fallback — so the None branch should never
+        # fire on a live cache. Skip defensively rather than crash.
+        if r.accepted_date is None:
+            continue
         out.append(EPSPoint(period_end=r.period_end, accepted_date=r.accepted_date, eps=v))
     out.sort(key=lambda p: p.accepted_date)
     return out
