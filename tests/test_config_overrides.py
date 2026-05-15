@@ -146,3 +146,130 @@ def test_empty_override_file_falls_back_to_canon(tmp_path: Path) -> None:
     # Canon header intact, no spurious keys.
     assert merged["version"] == "0.1.0"
     assert set(merged.keys()) == {"version", "canon_book_reference", "a_gate"}
+
+
+# ---------------------------------------------------------------------------
+# Deep-merge tests (PR24)
+# ---------------------------------------------------------------------------
+
+
+def test_deep_merge_preserves_sibling_keys(tmp_path: Path) -> None:
+    """The exact PR24 regression: nested override must NOT wipe sibling keys.
+
+    Before deep-merge, `canon.update({"a_gate": {"a1_require_all_positive": False}})`
+    replaced the entire `a_gate` section with a single-key dict and the
+    downstream `CanonView.from_dict()` blew up on the missing siblings.
+    """
+    canon_path = tmp_path / "canon.yaml"
+    override_path = tmp_path / "canon_overrides.yaml"
+    canon_path.write_text(
+        'version: "0.1.0"\n'
+        'canon_book_reference: "test fixture"\n'
+        "a_gate:\n"
+        "  a1_min_eps_cagr_3y: 0.25\n"
+        "  a1_require_all_positive: true\n"
+        "  a2_min_ttm_eps_yoy: 0.15\n",
+        encoding="utf-8",
+    )
+    override_path.write_text(
+        "a_gate:\n  a1_require_all_positive: false\n",
+        encoding="utf-8",
+    )
+    merged = load_canon(canon_path, overrides_path=override_path)
+    a = merged["a_gate"]
+    assert a["a1_require_all_positive"] is False
+    # Siblings preserved (the bug was that they were wiped).
+    assert a["a1_min_eps_cagr_3y"] == 0.25
+    assert a["a2_min_ttm_eps_yoy"] == 0.15
+
+
+def test_deep_merge_three_levels() -> None:
+    """Depth > 2 still merges correctly. canon.yaml is two-level today but
+    the helper must not be implicitly bounded."""
+    from canslim.config import _deep_merge
+
+    base = {"x": {"y": {"z": 1, "keep_me": "yes"}}}
+    overlay = {"x": {"y": {"z": 2, "w": 3}}}
+    merged = _deep_merge(base, overlay)
+    assert merged == {"x": {"y": {"z": 2, "w": 3, "keep_me": "yes"}}}
+
+
+def test_deep_merge_list_replaces_not_concats() -> None:
+    """Lists are NOT concatenated. An override list is the full replacement."""
+    from canslim.config import _deep_merge
+
+    base = {"a": {"x": [1, 2, 3]}}
+    overlay = {"a": {"x": [9]}}
+    merged = _deep_merge(base, overlay)
+    assert merged == {"a": {"x": [9]}}
+
+
+def test_deep_merge_none_override_sets_null() -> None:
+    """Explicit `None` in the override propagates through (deliberate null)."""
+    from canslim.config import _deep_merge
+
+    base = {"a": {"x": 5}}
+    overlay: dict[str, dict[str, object]] = {"a": {"x": None}}
+    merged = _deep_merge(base, overlay)
+    assert merged == {"a": {"x": None}}
+
+
+def test_recursive_type_mismatch_raises(tmp_path: Path) -> None:
+    """A nested scalar-vs-string swap must be caught with the dotted path
+    in the error message."""
+    canon_path = tmp_path / "canon.yaml"
+    override_path = tmp_path / "canon_overrides.yaml"
+    canon_path.write_text(
+        'version: "0.1.0"\n'
+        'canon_book_reference: "test fixture"\n'
+        "a_gate:\n"
+        "  a1_min_eps_cagr_3y: 0.25\n",
+        encoding="utf-8",
+    )
+    override_path.write_text(
+        'a_gate:\n  a1_min_eps_cagr_3y: "0.25"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"a_gate\.a1_min_eps_cagr_3y") as exc:
+        load_canon(canon_path, overrides_path=override_path)
+    assert "type mismatch" in str(exc.value).lower()
+
+
+def test_recursive_bool_vs_int_caught(tmp_path: Path) -> None:
+    """`bool` is a subclass of `int` in Python; the validator must reject
+    `1` in place of `True` even though `isinstance(True, int)` is True."""
+    canon_path = tmp_path / "canon.yaml"
+    override_path = tmp_path / "canon_overrides.yaml"
+    canon_path.write_text(
+        'version: "0.1.0"\n'
+        'canon_book_reference: "test fixture"\n'
+        "a_gate:\n"
+        "  a1_require_all_positive: true\n",
+        encoding="utf-8",
+    )
+    override_path.write_text(
+        "a_gate:\n  a1_require_all_positive: 1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"a_gate\.a1_require_all_positive"):
+        load_canon(canon_path, overrides_path=override_path)
+
+
+def test_repro_h1_override_loads_cleanly(tmp_path: Path) -> None:
+    """End-to-end repro from issue #24: a real H1-shaped override against
+    the real canon.yaml + CanonView. Must NOT raise; sibling values
+    preserved; the overridden flag flipped."""
+    from canslim.strategy.canon_view import CanonView
+
+    repo_root = Path(__file__).resolve().parents[1]
+    canon_path = repo_root / "config" / "canon.yaml"
+    override_path = tmp_path / "canon_overrides_h1_repro.yaml"
+    override_path.write_text(
+        "a_gate:\n  a1_require_all_positive: false\n",
+        encoding="utf-8",
+    )
+    merged = load_canon(canon_path, overrides_path=override_path)
+    cv = CanonView.from_dict(merged)
+    assert cv.a.require_all_positive is False
+    # Sibling preserved: this is the exact KeyError that PR24 fixes.
+    assert cv.a.min_eps_cagr_3y == 0.25
