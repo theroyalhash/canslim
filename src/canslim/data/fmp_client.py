@@ -35,6 +35,9 @@ from canslim._http import (
 
 BASE_DEFAULT = "https://financialmodelingprep.com/stable"
 
+# Sentinel for sorting None accepted_date values to the front of a list.
+_MIN_DATETIME = datetime.min.replace(tzinfo=UTC)
+
 # FMP Starter plan: 300 req/min. Defaults below are 80% of cap.
 # Override via env in scripts (FMP_RATE_PER_SEC, FMP_BURST).
 DEFAULT_RATE_PER_SEC = 4.0
@@ -55,12 +58,16 @@ class FMPCredentials:
 class IncomeStatement:
     """A normalised income-statement row.
 
-    `accepted_date` is the PIT anchor. `period_end` is the fiscal period end.
+    `accepted_date` is the PIT anchor. `None` means "FMP did not provide a
+    trustworthy `acceptedDate`" — the cache layer applies the
+    `period_end + 45 days` fallback via `_pit_anchor` and marks the row
+    `pit_estimated=True`. See `_parse_income` for the exact guards.
+    `period_end` is the fiscal period end (FMP `date` field).
     """
 
     symbol: str
     period_end: date  # `date` in FMP
-    accepted_date: datetime  # `acceptedDate` in FMP (PIT anchor)
+    accepted_date: datetime | None  # `acceptedDate` in FMP; None -> fallback
     period: str  # "Q1" | "Q2" | "Q3" | "Q4" | "FY"
     calendar_year: int | None
     fiscal_year: int | None
@@ -156,11 +163,56 @@ def _opt_date(value: Any) -> date | None:
         return None
 
 
-def _parse_income(row: dict[str, Any]) -> IncomeStatement:
+def _accepted_date_or_none(raw_accepted: Any, period_end: date) -> datetime | None:
+    """Return a trustworthy parsed `acceptedDate`, or `None` if FMP shipped garbage.
+
+    FMP regularly emits the following non-credible patterns for delisted /
+    foreign / cash-fund symbols (see issue #26):
+
+      - acceptedDate missing, `null`, or empty string
+      - acceptedDate parses but `accepted.date() <= period_end` (filing
+        cannot precede the period it reports on)
+
+    Treating any of these as a PIT anchor leaks future information. Returning
+    None routes the row through the cache fallback (`period_end + 45 days`
+    with `pit_estimated=True`).
+    """
+    if raw_accepted is None:
+        return None
+    s = str(raw_accepted).strip()
+    if not s:
+        return None
+    try:
+        parsed = _parse_accepted_date(s)
+    except (ValueError, TypeError):
+        return None
+    if parsed.date() <= period_end:
+        return None
+    return parsed
+
+
+def _parse_income(row: dict[str, Any]) -> IncomeStatement | None:
+    """Parse one FMP income-statement row.
+
+    Returns None when essential identifiers (`symbol`, `date`) are missing.
+    `acceptedDate` is filtered through `_accepted_date_or_none`; an absent /
+    null / impossible value is recorded as `accepted_date=None` so the
+    cache fallback fires downstream (does NOT drop the row — we want the
+    financial data, just need a safe PIT anchor).
+    """
+    symbol = row.get("symbol")
+    raw_date = row.get("date")
+    if not symbol or not raw_date:
+        return None
+    try:
+        period_end = date.fromisoformat(str(raw_date)[:10])
+    except ValueError:
+        return None
+    accepted = _accepted_date_or_none(row.get("acceptedDate"), period_end)
     return IncomeStatement(
-        symbol=str(row["symbol"]),
-        period_end=date.fromisoformat(str(row["date"])[:10]),
-        accepted_date=_parse_accepted_date(str(row["acceptedDate"])),
+        symbol=str(symbol),
+        period_end=period_end,
+        accepted_date=accepted,
         period=str(row.get("period", "")),
         calendar_year=int(row["calendarYear"]) if row.get("calendarYear") else None,
         fiscal_year=int(row["fiscalYear"]) if row.get("fiscalYear") else None,
@@ -172,8 +224,23 @@ def _parse_income(row: dict[str, Any]) -> IncomeStatement:
 
 
 def _parse_key_metric(row: dict[str, Any]) -> KeyMetric:
-    raw_accepted = row.get("acceptedDate")
-    accepted = _parse_accepted_date(str(raw_accepted)) if raw_accepted else None
+    """Parse one FMP key-metrics / ratios row.
+
+    `acceptedDate` runs through the same guard as `_parse_income` so a
+    bogus FMP value (e.g. midnight America/New_York on the period_end day)
+    does not become a PIT anchor. None routes through the cache fallback.
+    """
+    raw_date = row.get("date")
+    period_end = (
+        date.fromisoformat(str(raw_date)[:10])
+        if raw_date and isinstance(raw_date, str | date)
+        else None
+    )
+    accepted = (
+        _accepted_date_or_none(row.get("acceptedDate"), period_end)
+        if period_end is not None
+        else None
+    )
     return KeyMetric(
         symbol=str(row["symbol"]),
         period_end=date.fromisoformat(str(row["date"])[:10]),
@@ -287,10 +354,15 @@ class FMPClient:
             return []
         parsed: list[IncomeStatement] = []
         for row in raw:
-            if not isinstance(row, dict) or "acceptedDate" not in row:
+            if not isinstance(row, dict):
                 continue
-            parsed.append(_parse_income(row))
-        parsed.sort(key=lambda r: r.accepted_date)
+            stmt = _parse_income(row)
+            if stmt is None:
+                continue
+            parsed.append(stmt)
+        # accepted_date may be None for rows where FMP shipped a non-credible
+        # value; sort those first so the cache fallback runs deterministically.
+        parsed.sort(key=lambda r: (r.accepted_date is not None, r.accepted_date or _MIN_DATETIME))
         return parsed
 
     # ------------------------------------------------------------------

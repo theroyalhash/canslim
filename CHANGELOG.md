@@ -4,6 +4,90 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR26: fix(fmp) acceptedDate guard + pit_estimated flag
+
+Closes #26. Two surgical defects fixed in `src/canslim/data/` plus a
+one-shot cache migration script. `src/canslim/strategy/`, `config/canon.yaml`,
+and `scripts/sync_fundamentals.py::ENDPOINT_ANNUAL_LIMIT` are unchanged.
+
+Background: a VPS audit (`pit_anchor_audit.py`) found ~21% of cached
+income rows (33 329 quarterly + 10 287 annual) with `accepted_date <=
+period_end` and `pit_estimated=False` — functionally equivalent to
+anchoring on `period_end` and silently learning earnings facts on the
+day they were earned, before they were filed. This is the v1 Calmar-leak
+failure mode, gated by SPEC § A-gate a3 and the `fmp_client` docstring.
+
+### Fixed
+
+- **Defect 1.** FMP ships non-credible `acceptedDate` values for delisted
+  / foreign / cash-fund symbols (midnight America/New_York timestamp on
+  or just before the period_end day; `fillingDate=null`). The old
+  `_parse_income` accepted any non-missing `acceptedDate` field and the
+  call-site filter only rejected `acceptedDate not in row`. Three
+  guards now route the row through the cache fallback:
+  - `acceptedDate` missing / `None` / empty / whitespace string
+  - `acceptedDate` parses but `.date() <= period_end` (filing cannot
+    pre-date the period it reports on)
+  - `acceptedDate` does not parse at all
+  The row keeps its financial data; only the PIT anchor is voided
+  (`accepted_date=None`) so `_pit_anchor` in `fundamentals_cache` writes
+  `period_end + 45 days` with `pit_estimated=True` (existing fallback path).
+- **Defect 2.** Same guard applied to `_parse_key_metric` (defensive).
+  Cache-write path (`metrics_to_rows` / `metrics_rows_to_frame`) is
+  unchanged — it already honoured `_pit_anchor`'s `(_, True)` return
+  correctly. The 100% `pit_estimated=False` signature on existing
+  key-metrics / ratios parquet is value-correct (rows already sit at
+  `period_end + 45d`); only the flag is stale.
+- `IncomeStatement.accepted_date` type widened from `datetime` to
+  `datetime | None`. Two callers updated:
+  - `_as_eps_points` skips rows with `accepted_date=None` (defensive;
+    in practice every IncomeStatement here is rehydrated from parquet
+    where `_pit_anchor` has already replaced None with the fallback).
+  - `income_statement` call-site sorts None-anchored rows first via a
+    `(is_not_none, anchor or _MIN_DATETIME)` key so the cache fallback
+    runs deterministically.
+
+### Added
+
+- `scripts/migrate_pit_estimated_flag.py` — one-shot, idempotent. Walks
+  `data/fundamentals/key_metrics_annual` + `ratios_annual`, flips
+  `pit_estimated` False -> True on rows whose `accepted_date` sits
+  exactly at `period_end + 45 days`. A real filing never lands on the
+  45th day, so the migration cannot misfire. Re-running is a no-op.
+  Exits 1 on filesystem / parquet error so a partial migration is
+  detectable in the runbook. ~2 minutes on the VPS.
+- `tests/test_fmp_acceptedDate_guard.py` (20 cases): the 12 cases listed
+  in the brief plus a parametrised truth-table for `_accepted_date_or_none`
+  (7 inputs) and a `_parse_key_metric` defensive-guard test. Covers the
+  full guard contract, `_pit_anchor` invariant, end-to-end parquet
+  round-trip on `pit_estimated`, and the migration script (idempotency,
+  real-filing safety).
+
+### Not changed
+
+- `src/canslim/strategy/` (verified: `git diff main -- src/canslim/strategy/`
+  empty).
+- `config/canon.yaml` (verified empty diff).
+- `scripts/sync_fundamentals.py` — no `--endpoints` flag added (out of
+  scope per brief; the existing `--symbols` mechanism is the supported
+  resync path).
+- `_pit_anchor` semantics (still: `None` in -> `period_end + 45d, True`).
+- `pit_estimated` field name / semantics.
+
+### CI
+
+- 267 tests pass (was 247 in PR25; +20 new). Coverage 87.48%.
+- `make ci-local` green on pinned `ruff==0.8.6` + `mypy==1.14.1`.
+
+### After merge — VPS runbook
+
+1. `git pull --ff-only`
+2. `python scripts/migrate_pit_estimated_flag.py 2>&1 | tee runs/migrate_pit_flag.txt` (≤ 2 minutes; key-metrics + ratios only).
+3. **Income endpoints need full resync** (value-wrong parquet, ~43k rows). The existing `sync_fundamentals.py` accepts `--symbols` only; the owner picks the subset switch they prefer. Suggested:
+   `python -m scripts.sync_fundamentals --symbols "$(cat data/universe/symbols_phase3.txt | tr '\n' ',')" 2>&1 | tee runs/sync_income_resync.txt`
+   (~1 hour on the VPS).
+4. Re-run `pit_anchor_audit.py`. Expected: `real_leak_rows == 0` on income endpoints; key-metrics / ratios show `pit_estimated=True` on all 88460 rows.
+
 ## [Unreleased] — PR24: fix(config) deep-merge overrides + recursive type-check
 
 **Bug.** `load_canon()` called `canon.update(overrides)` — a shallow
