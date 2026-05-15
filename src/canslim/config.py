@@ -129,15 +129,100 @@ def load_canon(
         return canon
 
     _validate_overrides(canon, overrides)
-    canon.update(overrides)
-    return canon
+    return _deep_merge(canon, overrides)
+
+
+def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """Recursive merge: overlay wins for non-dict values; dicts merge by key.
+
+    Returns a NEW dict; does not mutate `base` or `overlay`. Lists
+    REPLACE rather than concat — if an override supplies a list, it is the
+    complete replacement set. `None` in the overlay is a deliberate null
+    override and propagates through (already permitted by the type-check).
+
+    Depth is unbounded. canon.yaml is two-level today but no caller should
+    rely on that.
+    """
+    out = dict(base)
+    for key, ov_value in overlay.items():
+        base_value = out.get(key)
+        if isinstance(ov_value, dict) and isinstance(base_value, dict):
+            out[key] = _deep_merge(base_value, ov_value)
+        else:
+            out[key] = ov_value
+    return out
+
+
+def _scalar_type_mismatch(canon_value: Any, override_value: Any, path: str) -> str | None:
+    """Compare two scalar values. Returns an error message or None.
+
+    Rules mirror the previous shallow validator:
+      - `None` on either side is a wildcard (allows deliberate null override).
+      - `bool` is checked explicitly because Python's `bool` is a subclass
+        of `int`; we must not accept `True` where canon says `1`.
+      - `int`/`float` widen into each other (canon `1` -> override `1.0` OK).
+      - Otherwise an exact `type()` match is required.
+    """
+    if canon_value is None or override_value is None:
+        return None
+    canon_is_bool = isinstance(canon_value, bool)
+    override_is_bool = isinstance(override_value, bool)
+    if canon_is_bool != override_is_bool:
+        return (
+            f"{path}: canon={type(canon_value).__name__}, "
+            f"override={type(override_value).__name__}"
+        )
+    if canon_is_bool and override_is_bool:
+        return None  # both bool, accept
+    if isinstance(canon_value, int | float) and isinstance(override_value, int | float):
+        return None  # int/float widen
+    if type(canon_value) is not type(override_value):
+        return (
+            f"{path}: canon={type(canon_value).__name__}, "
+            f"override={type(override_value).__name__}"
+        )
+    return None
+
+
+def _validate_types_recursive(canon_value: Any, override_value: Any, path: str) -> list[str]:
+    """Walk a canon/override pair and collect every type-mismatch error.
+
+    Returns an empty list on full agreement. `path` is the dotted key
+    path the caller is currently inspecting (`a_gate.a1_require_all_positive`)
+    so the error message points at the exact offending leaf.
+
+    None on either side is a wildcard. When BOTH sides are dicts we recurse
+    only into keys present in the override; canon-only keys are not
+    inspected (they keep their canon value untouched after the merge).
+    """
+    if canon_value is None or override_value is None:
+        return []
+    if isinstance(canon_value, dict) and isinstance(override_value, dict):
+        errors: list[str] = []
+        for key, ov in override_value.items():
+            if key in canon_value:
+                errors.extend(_validate_types_recursive(canon_value[key], ov, f"{path}.{key}"))
+            # Override-only keys inside a nested dict are not constrained by
+            # canon (they extend the section). The top-level unknown-key
+            # whitelist already gates additive top-level keys.
+        return errors
+    mismatch = _scalar_type_mismatch(canon_value, override_value, path)
+    return [mismatch] if mismatch is not None else []
 
 
 def _validate_overrides(canon: dict[str, Any], overrides: dict[str, Any]) -> None:
     """Raise ValueError on unknown keys or type mismatches.
 
     Splits the failure modes so the error message tells the caller exactly
-    what to fix.
+    what to fix:
+
+      1. Top-level unknown-key check (every override key must exist in
+         canon.yaml or be in `_ADDITIVE_OVERRIDE_KEYS`).
+      2. Recursive type-mismatch check (every scalar leaf must agree with
+         canon, traversing nested dicts).
+
+    Additive top-level keys have no canon-stencil to compare against, so
+    the recursive check is skipped for them.
     """
     canon_keys = set(canon.keys())
     allowed = canon_keys | _ADDITIVE_OVERRIDE_KEYS
@@ -151,31 +236,9 @@ def _validate_overrides(canon: dict[str, Any], overrides: dict[str, Any]) -> Non
     type_mismatches: list[str] = []
     for key, override_value in overrides.items():
         if key not in canon_keys:
-            # Additive key, no canon type to compare to.
+            # Additive top-level key; no canon-stencil for recursive checks.
             continue
-        canon_value = canon[key]
-        # Allow None on either side as a wildcard so an override can set a
-        # field to null deliberately, but require matching primitive types
-        # otherwise. bool is a subclass of int in Python, so we must check
-        # it explicitly to avoid int<->bool false positives.
-        if canon_value is None or override_value is None:
-            continue
-        if type(canon_value) is bool or type(override_value) is bool:
-            if type(canon_value) is not type(override_value):
-                type_mismatches.append(
-                    f"{key}: canon={type(canon_value).__name__}, "
-                    f"override={type(override_value).__name__}"
-                )
-            continue
-        # Allow int->float widening (canon=1 override=1.0) but flag the
-        # reverse and other cross-type swaps.
-        if isinstance(canon_value, int | float) and isinstance(override_value, int | float):
-            continue
-        if type(canon_value) is not type(override_value):
-            type_mismatches.append(
-                f"{key}: canon={type(canon_value).__name__}, "
-                f"override={type(override_value).__name__}"
-            )
+        type_mismatches.extend(_validate_types_recursive(canon[key], override_value, key))
     if type_mismatches:
         raise ValueError("canon override type mismatches: " + "; ".join(sorted(type_mismatches)))
 

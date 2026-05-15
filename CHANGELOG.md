@@ -4,6 +4,71 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR24: fix(config) deep-merge overrides + recursive type-check
+
+**Bug.** `load_canon()` called `canon.update(overrides)` — a shallow
+merge. Any nested override
+
+```yaml
+a_gate:
+  a1_require_all_positive: false
+```
+
+replaced the **whole** `a_gate` section with a one-key dict, dropping
+`a1_min_eps_cagr_3y`, `a2_min_ttm_eps_yoy`, and friends. The downstream
+`CanonView.from_dict()` then exploded with `KeyError: 'a1_min_eps_cagr_3y'`.
+This blocked every experiment that overrides a single field inside a
+section (H1–H5 in `docs/experiment-pipeline.md` all hit this).
+
+### Fixed
+
+- New private helper `canslim.config._deep_merge()` — recursive merge
+  where overlay wins for non-dict values and dicts merge by key. Returns
+  a new dict; never mutates inputs. Lists REPLACE rather than concat
+  (overrides supply the full replacement list). `None` in the overlay
+  propagates through (deliberate null override). Depth is unbounded.
+- `load_canon()` now ends with `return _deep_merge(canon, overrides)`
+  instead of `canon.update(...); return canon`. Signature unchanged.
+- New private helper `canslim.config._validate_types_recursive()`
+  walks canon/override pairs and collects every scalar type mismatch
+  with a dotted path (e.g. `a_gate.a1_require_all_positive: canon=bool,
+  override=int`). `bool` is checked explicitly so `1` cannot sneak in
+  where canon says `True`. `int`/`float` widen into each other (canon
+  `1` -> override `1.0`).
+- `_validate_overrides()` keeps the top-level unknown-key check and now
+  delegates type comparison to `_validate_types_recursive()`. Additive
+  top-level keys (none today) skip the recursive check since they have
+  no canon stencil.
+
+### Tests
+
+- `tests/test_config_overrides.py`: +7 cases. All 9 previously-green
+  cases still pass without modification.
+  - `test_deep_merge_preserves_sibling_keys` — the exact issue #24 regression.
+  - `test_deep_merge_three_levels` — depth > 2 still works.
+  - `test_deep_merge_list_replaces_not_concats`.
+  - `test_deep_merge_none_override_sets_null`.
+  - `test_recursive_type_mismatch_raises` — dotted path in error message.
+  - `test_recursive_bool_vs_int_caught` — the subclass trap.
+  - `test_repro_h1_override_loads_cleanly` — end-to-end with real
+    `config/canon.yaml` + `CanonView`, asserts the sibling that used to
+    KeyError is preserved.
+
+### Not changed
+
+- `src/canslim/strategy/` byte-identical to PR23 (verified via `git diff
+  main -- src/canslim/strategy/` returning empty).
+- `load_canon()` signature unchanged.
+- `_ADDITIVE_OVERRIDE_KEYS` whitelist unchanged (still empty).
+- `docs/experiment-pipeline.md` unchanged — the nested-key examples
+  there were always correct, they just needed deep-merge to actually work.
+
+### CI
+
+- 247 tests pass (was 240 in PR22 / PR23 baseline; +7 new).
+- `make ci-local` green on pinned ruff 0.8.6 + mypy 1.14.1.
+- Coverage 87.37%.
+
 ## [Unreleased] — PR21: pipeline hardening (provenance, --skip-is, --holdout, doc fixes)
 
 Follow-up on PR20. Closes #21. No `src/canslim/` behaviour changed; this
