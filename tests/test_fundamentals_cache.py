@@ -10,8 +10,10 @@ Coverage targets:
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -36,7 +38,7 @@ from canslim.data.fundamentals_cache import (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_load_cache():
+def _isolate_load_cache() -> Generator[None, None, None]:
     """The module-level load cache persists across tests; clear before and after."""
     clear_load_cache()
     yield
@@ -347,16 +349,14 @@ def test_load_caches_repeated_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         income_rows_to_frame(rows),
     )
 
-    import canslim.data.fundamentals_cache as cache_mod
-
     call_count = {"n": 0}
-    real_read = cache_mod.pl.read_parquet
+    real_read = pl.read_parquet
 
-    def spy(path, *args, **kwargs):
+    def spy(path: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:
         call_count["n"] += 1
         return real_read(path, *args, **kwargs)
 
-    monkeypatch.setattr(cache_mod.pl, "read_parquet", spy)
+    monkeypatch.setattr("canslim.data.fundamentals_cache.pl.read_parquet", spy)
 
     first = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
     second = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
@@ -425,16 +425,14 @@ def test_clear_load_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         income_rows_to_frame(rows),
     )
 
-    import canslim.data.fundamentals_cache as cache_mod
-
     call_count = {"n": 0}
-    real_read = cache_mod.pl.read_parquet
+    real_read = pl.read_parquet
 
-    def spy(path, *args, **kwargs):
+    def spy(path: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:
         call_count["n"] += 1
         return real_read(path, *args, **kwargs)
 
-    monkeypatch.setattr(cache_mod.pl, "read_parquet", spy)
+    monkeypatch.setattr("canslim.data.fundamentals_cache.pl.read_parquet", spy)
 
     load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
     load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
