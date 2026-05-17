@@ -97,6 +97,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Inclusive end of the holdout window.",
     )
+    # PR30: per-bar progress logging cadence. Stdout-only, no logging
+    # framework. `0` disables it; tests and library callers stay silent.
+    p.add_argument(
+        "--progress-every",
+        type=int,
+        default=20,
+        help=(
+            "Emit a progress line every N bars (default 20). Set to 0 to "
+            "disable. Progress lines are `print(..., flush=True)` so they "
+            "appear in real-time under `nohup ... > stdout.txt 2>&1 &`."
+        ),
+    )
     return p.parse_args(argv)
 
 
@@ -144,6 +156,7 @@ def _run_window(
     starting_equity: float,
     canon: CanonView,
     symbols: list[str],
+    progress_every: int = 0,
 ) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
     """Run the engine over one window.
 
@@ -158,6 +171,8 @@ def _run_window(
         starting_equity=starting_equity,
         canon=canon,
         symbols=symbols,
+        window_name=label,
+        progress_every=progress_every,
     )
     portfolio, equity_curve, audit = run_engine(cfg)
     metrics = compute_metrics(
@@ -441,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
             starting_equity=args.starting_equity,
             canon=canon,
             symbols=symbols,
+            progress_every=args.progress_every,
         )
 
     oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
@@ -451,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         starting_equity=args.starting_equity,
         canon=canon,
         symbols=symbols,
+        progress_every=args.progress_every,
     )
 
     holdout_metrics: BacktestMetrics | None = None

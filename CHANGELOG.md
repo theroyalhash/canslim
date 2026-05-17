@@ -4,6 +4,53 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR30: feat(backtest) per-bar progress logging
+
+New `src/canslim/backtest/progress.py` and a `--progress-every` CLI
+flag on `scripts/run_backtest.py`. The engine main loop now emits
+`print(..., flush=True)` banners and per-bar progress lines so
+`nohup ... > stdout.txt 2>&1 &` runs are observable in real time. Off
+by default in the library layer (`EngineConfig.window_name=""`,
+`progress_every=0`) so existing engine callers and tests stay silent.
+
+### Added
+
+- **`backtest/progress.py`.** `ProgressReporter` dataclass with three
+  lifecycle hooks: `start_banner`, `maybe_log`, `end_banner`. Disabled
+  when `window_name` is empty OR `progress_every <= 0`. ETA is a
+  linear extrapolation of elapsed wall time. Output is committed to
+  `stdout` with `flush=True` so it survives nohup buffering.
+- **`EngineConfig.window_name: str = ""`** and
+  **`EngineConfig.progress_every: int = 0`.** Wired into
+  `run_engine` around the bar loop. New `EngineState.last_candidates_count`
+  is set by `_step` after `scan_candidates` so the progress line can
+  report it without changing existing helper signatures.
+- **`scripts/run_backtest.py --progress-every INT`** (default `20`,
+  `0` disables). The flag is threaded through `_run_window` to the
+  engine and applies to both IS and OOS runs.
+- **`tests/test_engine_progress.py`** (13 cases): format helper unit
+  tests; reporter cadence + disabled-by-default semantics; a real
+  `run_engine` invocation on a 12-bar in-memory SPY+AAPL parquet
+  cache, capturing stdout via `capsys` and asserting the banner +
+  progress-line shape; CLI argparse defaults.
+
+### Sample output
+
+```
+=== Starting window IS: 2020-01-02 -> 2024-06-28 (1130 trading days) ===
+[window=IS bar=20/1130 (1.8%) elapsed=00m08s eta=07m24s positions=0 candidates=4]
+[window=IS bar=40/1130 (3.5%) elapsed=00m17s eta=07m51s positions=1 candidates=7]
+...
+=== Finished window IS in 01h12m: trades=87, final_equity=125430.12 ===
+```
+
+### Out of scope
+
+- `patterns.py` / `detect_cup_with_handle` profiling and optimization
+  (target of PR31).
+- Coverage-gate scoping for narrow test runs (target of PR32).
+- No strategy, gate, or canon changes. `config/canon.yaml` is untouched.
+
 ## [Unreleased] — PR26: fix(fmp) acceptedDate guard + pit_estimated flag
 
 Closes #26. Two surgical defects fixed in `src/canslim/data/` plus a
