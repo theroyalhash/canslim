@@ -45,6 +45,7 @@ from canslim.backtest.data_prep import (
 )
 from canslim.backtest.engine_fills import fill_pending
 from canslim.backtest.engine_scan import scan_candidates
+from canslim.backtest.progress import ProgressReporter
 from canslim.data.bars import load_bars
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.market_state import compute_market_state, snapshot_for
@@ -75,7 +76,12 @@ REGIME_EXIT_SESSIONS = 3
 
 @dataclass(slots=True)
 class EngineConfig:
-    """Run-level configuration."""
+    """Run-level configuration.
+
+    `window_name` and `progress_every` enable the per-bar stdout progress
+    logger (see `backtest.progress`). Both default to off so existing
+    callers and tests stay silent.
+    """
 
     cache_dir: Path
     start_date: date
@@ -83,6 +89,8 @@ class EngineConfig:
     starting_equity: float
     canon: CanonView
     symbols: list[str]
+    window_name: str = ""
+    progress_every: int = 0
 
 
 @dataclass(slots=True)
@@ -101,6 +109,7 @@ class EngineState:
         default_factory=lambda: RSTable(bar_date=date.today(), rs_by_symbol={})
     )
     audit_lines: list[str] = field(default_factory=list)
+    last_candidates_count: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +135,13 @@ def run_engine(
     )
 
     closes_map = closes_by_symbol(bundles)
-    for bar_date in trading_dates:
+    reporter = ProgressReporter(
+        window_name=config.window_name,
+        total_bars=len(trading_dates),
+        progress_every=config.progress_every,
+    )
+    reporter.start_banner(trading_dates[0], trading_dates[-1])
+    for i, bar_date in enumerate(trading_dates, start=1):
         _step(
             bar_date=bar_date,
             config=config,
@@ -136,11 +151,20 @@ def run_engine(
             closes_map=closes_map,
             effective_start=effective_start,
         )
+        reporter.maybe_log(
+            i,
+            n_positions=len(state.portfolio.positions),
+            n_candidates=state.last_candidates_count,
+        )
 
     state.audit_lines.append(
         f"engine_end equity={state.portfolio.equity():.2f} "
         f"n_open={state.portfolio.n_open()} "
         f"n_closed={len(state.portfolio.closed_trades)}"
+    )
+    reporter.end_banner(
+        n_trades=len(state.portfolio.closed_trades),
+        final_equity=state.portfolio.equity(),
     )
     return state.portfolio, state.equity_curve, state.audit_lines
 
@@ -292,6 +316,7 @@ def _step(
             bundles=bundles,
             rs_table=state.rs_table,
         )
+        state.last_candidates_count = len(candidates)
         entries = plan_entries(
             portfolio=state.portfolio,
             eligible=candidates,
@@ -300,6 +325,8 @@ def _step(
             canon=config.canon,
         )
         state.pending_entries.extend(entries)
+    else:
+        state.last_candidates_count = 0
 
 
 # ---------------------------------------------------------------------------
