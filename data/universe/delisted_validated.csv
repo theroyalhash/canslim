@@ -1,0 +1,27 @@
+symbol,name,exchange,asset_class,alpaca_status,tradable,last_bar_date,market_cap,sector,industry,ipo_date,is_etf,is_adr,security_type,_category,_n_bars_2021,_n_bars_2022
+SIVB,SVB Financial Group,NASDAQ,us_equity,inactive,False,,0,Financial Services,Banks - Regional,1987-10-26,False,False,,bank_failure,252,0
+FRC,First Republic Bank,NYSE,us_equity,inactive,False,,653628718,Financial Services,Banks - Regional,2010-12-09,False,False,,bank_failure,252,0
+ATVI,"Activision Blizzard, Inc.",NASDAQ,us_equity,inactive,False,,74289468671,Technology,Electronic Gaming & Multimedia,1993-10-25,False,False,,ma_msft_2024,252,0
+VMW,"VMware, Inc.",NYSE,us_equity,inactive,False,,61521441480,Technology,Software - Infrastructure,2007-08-15,False,False,,ma_avgo_2023,252,0
+TWTR,"Twitter, Inc. (delisted)",NYSE,us_equity,inactive,False,,41093709770,Communication Services,Internet Content & Information,2013-11-07,False,False,,ma_musk_2022,252,0
+HZNP,Horizon Therapeutics Public Limited Company,NASDAQ,us_equity,inactive,False,,26602827531,Healthcare,Drug Manufacturers - General,2011-07-28,False,False,,ma_amgn_2023,252,0
+KSU,Kansas City Southern,NYSE,us_equity,inactive,False,,0,Industrials,Railroads,2000-07-07,False,False,,ma_cp_2021,239,0
+CTXS,"Citrix Systems, Inc.",NASDAQ,us_equity,inactive,False,,0,Technology,Software - Application,1995-12-01,False,False,,ma_private_2022,252,0
+ZEN,"Zendesk, Inc.",NYSE,us_equity,inactive,False,,0,Technology,Software - Application,2014-05-15,False,False,,ma_private_2022,252,0
+RDFN,Redfin Corporation,NASDAQ,us_equity,inactive,False,,1432666890,Real Estate,Real Estate - Services,2017-07-28,False,False,,ma_rkt_2024,252,0
+LHCG,"LHC Group, Inc.",NASDAQ,us_equity,inactive,False,,5289360747,Healthcare,Medical - Care Facilities,2005-06-09,False,False,,ma_unh_2023,252,0
+IAA,"IAA, Inc.",NYSE,us_equity,inactive,False,,5339635510,Industrials,Specialty Business Services,2019-06-17,False,False,,ma_rba_2023,252,0
+FORG,"ForgeRock, Inc.",NYSE,us_equity,inactive,False,,1950605420,Technology,Software - Infrastructure,2021-09-16,False,False,,ma_ping_2023,75,0
+PING,Ping Identity Holding Corp.,NYSE,us_equity,inactive,False,,0,Technology,Software - Infrastructure,2019-09-19,False,False,,ma_thales_2023,252,0
+NLOK,NortonLifeLock Inc.,NASDAQ,us_equity,inactive,False,,14319556003,Technology,Software - Infrastructure,1989-06-23,False,False,,ma_gen_2022,252,0
+COUP,Coupa Software Incorporated,NASDAQ,us_equity,inactive,False,,6116578737,Technology,Software - Application,2016-10-06,False,False,,ma_private_2023,252,0
+RIDE,Lordstown Motors Corp.,NASDAQ,us_equity,inactive,False,,21569042,Consumer Cyclical,Auto - Manufacturers,2020-10-26,False,False,,bankruptcy_2023,252,0
+FTCH,Farfetch Limited,NYSE,us_equity,inactive,False,,254205520,Consumer Cyclical,Specialty Retail,2018-09-21,False,False,,bankruptcy_2024,252,0
+GOEV,Canoo Inc.,OTC,us_equity,inactive,False,,5359820,Consumer Cyclical,Auto - Manufacturers,2019-04-16,False,False,,bankruptcy_2024,252,0
+PNTM,Pontem Corporation,NYSE,us_equity,inactive,False,,441732954,Financial Services,Shell Companies,2021-03-05,False,False,,spac_other,210,0
+IPOF,Social Capital Hedosophia Holdings Corp. VI,NYSE,us_equity,inactive,False,,0,Financial Services,Shell Companies,2020-11-30,False,False,,spac_liquidated,252,0
+AJAX,Ajax I,NYSE,us_equity,inactive,False,,335248248,Financial Services,Shell Companies,2020-12-15,False,False,,spac_liquidated,164,0
+SAVE,"Spirit Airlines, Inc.",NYSE,us_equity,inactive,False,,118279440,Industrials,"Airlines, Airports & Air Services",2011-05-26,False,False,,bankruptcy_2024,252,0
+HSKA,Heska Corporation,NASDAQ,us_equity,inactive,False,,1309546862,Healthcare,Medical - Devices,1997-07-01,False,False,,check_active,252,0
+EVBG,"Everbridge, Inc.",NASDAQ,us_equity,inactive,False,,1456560000,Technology,Software - Application,2016-09-16,False,False,,ma_private_2023,252,0
+IIVI,II-VI Incorporated,NASDAQ,us_equity,inactive,False,,30513807103,Technology,"Hardware, Equipment & Parts",2020-07-02,False,False,,ma_coherent_2022,252,0
