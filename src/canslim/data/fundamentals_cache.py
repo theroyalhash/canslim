@@ -349,16 +349,37 @@ def metrics_rows_to_frame(rows: Sequence[MetricsRow]) -> pl.DataFrame:
 # -----------------------------------------------------------------------------
 
 
+# Module-level memoization for `load()`. Fundamentals are immutable during a
+# backtest run, so repeated `(cache_dir, endpoint, symbol)` reads can reuse the
+# previously parsed frame instead of re-reading parquet ~25M times in IS phase.
+_LOAD_CACHE: dict[tuple[str, str, str], pl.DataFrame] = {}
+
+
+def _cache_key(
+    cache_dir: Path,
+    endpoint: FundamentalsEndpoint,
+    symbol: str,
+) -> tuple[str, str, str]:
+    return (str(cache_dir.resolve()), endpoint.value, symbol.upper())
+
+
 def load(
     cache_dir: Path,
     endpoint: FundamentalsEndpoint,
     symbol: str,
 ) -> pl.DataFrame:
     """Load cached parquet for `(endpoint, symbol)` or an empty schema frame."""
+    key = _cache_key(cache_dir, endpoint, symbol)
+    cached = _LOAD_CACHE.get(key)
+    if cached is not None:
+        return cached
     path = parquet_path(cache_dir, endpoint, symbol)
     if not path.is_file():
-        return empty_frame(endpoint)
-    return pl.read_parquet(path)
+        frame = empty_frame(endpoint)
+    else:
+        frame = pl.read_parquet(path)
+    _LOAD_CACHE[key] = frame
+    return frame
 
 
 def write(
@@ -371,7 +392,13 @@ def write(
     path = parquet_path(cache_dir, endpoint, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.sort("period_end", "accepted_date").write_parquet(path)
+    _LOAD_CACHE.pop(_cache_key(cache_dir, endpoint, symbol), None)
     return path
+
+
+def clear_load_cache() -> None:
+    """Drop the in-memory load() cache. Tests should call this between cases."""
+    _LOAD_CACHE.clear()
 
 
 def merge(existing: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
@@ -426,6 +453,7 @@ __all__ = [
     "FundamentalsEndpoint",
     "IncomeRow",
     "MetricsRow",
+    "clear_load_cache",
     "columns_for",
     "empty_frame",
     "endpoint_dir",
