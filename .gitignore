@@ -37,7 +37,11 @@ coverage.xml
 .DS_Store
 
 # Project-specific (root-level data directory only; src/canslim/data is code)
-/data/
+/data/*
+# Curated seed list for survivorship-bias mitigation (Phase 3.4) — small, versioned
+!/data/universe/
+/data/universe/*
+!/data/universe/delisted_validated.csv
 audit_reports/*.md
 !audit_reports/.gitkeep
 
