@@ -10,8 +10,10 @@ Coverage targets:
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -22,6 +24,7 @@ from canslim.data.fundamentals_cache import (
     KEY_METRICS_COLUMNS,
     PIT_FALLBACK_DAYS,
     FundamentalsEndpoint,
+    clear_load_cache,
     income_rows_to_frame,
     income_to_rows,
     load,
@@ -32,6 +35,15 @@ from canslim.data.fundamentals_cache import (
     sync_endpoint_frame,
     write,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_load_cache() -> Generator[None, None, None]:
+    """The module-level load cache persists across tests; clear before and after."""
+    clear_load_cache()
+    yield
+    clear_load_cache()
+
 
 # --- helpers ----------------------------------------------------------------
 
@@ -318,3 +330,114 @@ def test_merge_empty_existing_or_new(tmp_path: Path) -> None:
     empty = pl.DataFrame(schema=INCOME_COLUMNS)
     assert merge(empty, f).height == 1
     assert merge(f, empty).height == 1
+
+
+# --- load() memoization ------------------------------------------------------
+
+
+def test_load_caches_repeated_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two successive load() calls for the same key must hit parquet exactly once."""
+    rows = income_to_rows(
+        [_income(period_end=date(2024, 3, 31), accepted=datetime(2024, 5, 2, tzinfo=UTC))],
+        endpoint=FundamentalsEndpoint.INCOME_QUARTER,
+        fetched_at=datetime(2024, 6, 1, tzinfo=UTC),
+    )
+    write(
+        tmp_path,
+        FundamentalsEndpoint.INCOME_QUARTER,
+        "AAPL",
+        income_rows_to_frame(rows),
+    )
+
+    call_count = {"n": 0}
+    real_read = pl.read_parquet
+
+    def spy(path: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:
+        call_count["n"] += 1
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr("canslim.data.fundamentals_cache.pl.read_parquet", spy)
+
+    first = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    second = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+
+    assert call_count["n"] == 1
+    assert first.height == 1
+    assert second.height == 1
+    # Cached frames are the same object.
+    assert first is second
+
+
+def test_write_invalidates_cache(tmp_path: Path) -> None:
+    """write() must drop the cached frame so the next load() sees fresh data."""
+    first_rows = income_to_rows(
+        [
+            _income(
+                period_end=date(2024, 3, 31),
+                accepted=datetime(2024, 5, 2, tzinfo=UTC),
+                eps=1.0,
+            )
+        ],
+        endpoint=FundamentalsEndpoint.INCOME_QUARTER,
+        fetched_at=datetime(2024, 6, 1, tzinfo=UTC),
+    )
+    write(
+        tmp_path,
+        FundamentalsEndpoint.INCOME_QUARTER,
+        "AAPL",
+        income_rows_to_frame(first_rows),
+    )
+    initial = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    assert initial["eps"].to_list() == [1.0]
+
+    updated_rows = income_to_rows(
+        [
+            _income(
+                period_end=date(2024, 3, 31),
+                accepted=datetime(2024, 5, 2, tzinfo=UTC),
+                eps=2.5,
+            )
+        ],
+        endpoint=FundamentalsEndpoint.INCOME_QUARTER,
+        fetched_at=datetime(2024, 7, 1, tzinfo=UTC),
+    )
+    write(
+        tmp_path,
+        FundamentalsEndpoint.INCOME_QUARTER,
+        "AAPL",
+        income_rows_to_frame(updated_rows),
+    )
+    refreshed = load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    assert refreshed["eps"].to_list() == [2.5]
+
+
+def test_clear_load_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After clear_load_cache() the next load() must hit disk again."""
+    rows = income_to_rows(
+        [_income(period_end=date(2024, 3, 31), accepted=datetime(2024, 5, 2, tzinfo=UTC))],
+        endpoint=FundamentalsEndpoint.INCOME_QUARTER,
+        fetched_at=datetime(2024, 6, 1, tzinfo=UTC),
+    )
+    write(
+        tmp_path,
+        FundamentalsEndpoint.INCOME_QUARTER,
+        "AAPL",
+        income_rows_to_frame(rows),
+    )
+
+    call_count = {"n": 0}
+    real_read = pl.read_parquet
+
+    def spy(path: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:
+        call_count["n"] += 1
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr("canslim.data.fundamentals_cache.pl.read_parquet", spy)
+
+    load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    assert call_count["n"] == 1
+
+    clear_load_cache()
+    load(tmp_path, FundamentalsEndpoint.INCOME_QUARTER, "AAPL")
+    assert call_count["n"] == 2
