@@ -374,10 +374,7 @@ def load(
     if cached is not None:
         return cached
     path = parquet_path(cache_dir, endpoint, symbol)
-    if not path.is_file():
-        frame = empty_frame(endpoint)
-    else:
-        frame = pl.read_parquet(path)
+    frame = empty_frame(endpoint) if not path.is_file() else pl.read_parquet(path)
     _LOAD_CACHE[key] = frame
     return frame
 
