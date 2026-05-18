@@ -1,0 +1,166 @@
+"""Per-bar funnel counters for ``scan_candidates`` (PR31).
+
+Before this module, the entry-scan cascade in
+``src/canslim/backtest/engine_scan.py`` produced a single ``list`` of
+passing candidates with no record of how many symbols were rejected at
+each step. Diagnosing a clean-zero baseline (``0 trades over 1575 bars``,
+as in Phase 4.1) required a 5700-bundle probe script that re-implemented
+the cascade outside the engine.
+
+This module exposes:
+
+  * ``ScanCounters`` — a small mutable dataclass with one counter per
+    rejection point, plus a per-gate breakdown for the C/A/N/S/L/I leg.
+    ``scan_candidates`` increments these as it walks the cascade.
+  * ``ScanCounters.to_audit_line(bar_date)`` — one-line, grep-friendly
+    rendering for ``state.audit_lines``.
+  * ``ScanCounters.add(other)`` — in-place aggregation so the engine can
+    fold the per-bar counters into one window-level total without
+    keeping the per-bar instances alive past the loop iteration.
+  * ``summary_line(label, n_bars, totals)`` — window-level audit line
+    including a per-gate breakdown of ``fail_gates`` as percentages.
+
+Design choices:
+
+  * **No stdout**. PR30 owns stdout. This PR is pure audit-log work;
+    every output goes through ``state.audit_lines`` so the persisted
+    ``report.md`` carries the diagnostics.
+  * **Always-on**. Bumping integer fields ``N≈5700`` times per bar is
+    negligible vs. the existing per-symbol work. No CLI flag, no opt-in.
+  * **Gate names** are the literal letters returned by
+    ``GateResult.name`` in ``canslim.strategy.gates`` (``C``, ``A``,
+    ``N``, ``S``, ``L``, ``I``). Anything outside that set is silently
+    dropped to keep the counter robust to future additions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from datetime import date
+from typing import Final
+
+# Canonical letter order for the gate-breakdown rendering. Must stay in
+# sync with ``canslim.strategy.gates.evaluate_all``.
+GATE_LETTERS: Final[tuple[str, ...]] = ("C", "A", "N", "S", "L", "I")
+
+
+@dataclass(slots=True)
+class ScanCounters:
+    """Mutable per-bar funnel counters from ``scan_candidates``.
+
+    Each rejection-point in the cascade bumps exactly one field. ``pass_all``
+    increments only when a symbol survives every filter. ``gate_*`` track
+    which letter was the first failing one inside the C/A/N/S/L/I leg —
+    they are a strict sub-partition of ``fail_gates``.
+    """
+
+    not_alive: int = 0
+    already_held: int = 0
+    blacklisted: int = 0
+    no_row: int = 0
+    fail_universe: int = 0
+    fail_rs: int = 0
+    no_pattern: int = 0
+    fail_gates: int = 0
+    pass_all: int = 0
+
+    # Per-gate breakdown of `fail_gates`. Increments by exactly one each
+    # time a gate evaluation short-circuits — the letter of the first
+    # non-passing GateResult. The capital-letter suffixes are the
+    # canonical CANSLIM gate labels (see ``canslim.strategy.gates``);
+    # ruff's N815 mixed-case rule does not apply to domain identifiers.
+    gate_C: int = 0  # noqa: N815
+    gate_A: int = 0  # noqa: N815
+    gate_N: int = 0  # noqa: N815
+    gate_S: int = 0  # noqa: N815
+    gate_L: int = 0  # noqa: N815
+    gate_I: int = 0  # noqa: N815
+
+    def record_gate_failure(self, letter: str) -> None:
+        """Increment ``gate_<letter>`` if ``letter`` is one of C/A/N/S/L/I.
+
+        Unknown letters are tolerated (no-op) so a future canon addition
+        in ``gates.py`` cannot blow up the audit path.
+        """
+        if letter not in GATE_LETTERS:
+            return
+        # Dataclass slots forbid arbitrary attrs, but the six gate_* fields
+        # are declared above, so ``setattr`` is safe.
+        attr = f"gate_{letter}"
+        setattr(self, attr, getattr(self, attr) + 1)
+
+    def add(self, other: ScanCounters) -> None:
+        """In-place sum each integer field of ``other`` into ``self``."""
+        for f in fields(self):
+            setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
+
+    def total_seen(self) -> int:
+        """Return the number of symbols that flowed through the cascade.
+
+        Useful for the window-summary line to render totals as percentages
+        without recomputing the sum from raw fields.
+        """
+        return (
+            self.not_alive
+            + self.already_held
+            + self.blacklisted
+            + self.no_row
+            + self.fail_universe
+            + self.fail_rs
+            + self.no_pattern
+            + self.fail_gates
+            + self.pass_all
+        )
+
+    def to_audit_line(self, bar_date: date) -> str:
+        """One-line, grep-friendly rendering for ``state.audit_lines``."""
+        return (
+            f"scan_funnel bar={bar_date.isoformat()} "
+            f"not_alive={self.not_alive} held={self.already_held} "
+            f"blacklisted={self.blacklisted} no_row={self.no_row} "
+            f"fail_uni={self.fail_universe} fail_rs={self.fail_rs} "
+            f"no_pattern={self.no_pattern} fail_gates={self.fail_gates} "
+            f"(C={self.gate_C} A={self.gate_A} N={self.gate_N} "
+            f"S={self.gate_S} L={self.gate_L} I={self.gate_I}) "
+            f"pass={self.pass_all}"
+        )
+
+
+def _pct(part: int, whole: int) -> float:
+    """Safe percentage helper. Returns 0.0 when ``whole`` is non-positive."""
+    if whole <= 0:
+        return 0.0
+    return 100.0 * part / whole
+
+
+def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str, str]:
+    """Two-line window summary: totals + per-gate failure percentages.
+
+    The gate breakdown is expressed as a share of ``fail_gates`` (not of
+    all rejections), which is the most directly actionable metric:
+    "of the symbols that reached the C/A/N/S/L/I leg and failed, which
+    letter killed them?". When ``fail_gates`` is zero the percentages
+    are all 0.0% — truthful and harmless for grep.
+    """
+    parts = [
+        f"scan_funnel_summary window={label} bars={n_bars}",
+        f"total_not_alive={totals.not_alive}",
+        f"total_held={totals.already_held}",
+        f"total_blacklisted={totals.blacklisted}",
+        f"total_no_row={totals.no_row}",
+        f"fail_uni={totals.fail_universe}",
+        f"fail_rs={totals.fail_rs}",
+        f"no_pattern={totals.no_pattern}",
+        f"fail_gates={totals.fail_gates}",
+        f"pass={totals.pass_all}",
+    ]
+    head = " ".join(parts)
+    gate_pct = " ".join(
+        f"{letter}={_pct(getattr(totals, f'gate_{letter}'), totals.fail_gates):.1f}%"
+        for letter in GATE_LETTERS
+    )
+    breakdown = f"gate_breakdown_pct: {gate_pct}"
+    return head, breakdown
+
+
+__all__ = ["GATE_LETTERS", "ScanCounters", "summary_lines"]
