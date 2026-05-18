@@ -4,6 +4,77 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR31: feat(backtest) gate rejection audit counter
+
+New `src/canslim/backtest/scan_counters.py` plus instrumentation in
+`engine_scan.scan_candidates` and `engine.run_engine`. Every bar that
+actually invokes the scan now appends a parseable funnel line to
+`state.audit_lines`; every window terminates with a two-line summary
+covering totals and a percent breakdown of which CANSLIM gate killed
+the most candidates. The cost is integer-bump-per-symbol-per-bar —
+negligible vs. existing scan work — so the counters are always on; no
+CLI flag.
+
+This closes the diagnostic gap exposed by the Phase 4.1 baseline
+(`0 trades over 1575 bars` with no audit beyond `engine_start` /
+`engine_end`), and removes the need for the 5700-bundle full-universe
+probe script. Future canon tuning can answer "which gate is killing
+the strategy?" with `grep "scan_funnel" runs/<run>/report.md`.
+
+### Added
+
+- **`backtest/scan_counters.py`.** `ScanCounters` dataclass with one
+  integer per rejection point (`not_alive`, `already_held`,
+  `blacklisted`, `no_row`, `fail_universe`, `fail_rs`, `no_pattern`,
+  `fail_gates`, `pass_all`) and a per-gate breakdown for the
+  C/A/N/S/L/I leg (incremented only on the first failing letter
+  returned by `evaluate_all`). `record_gate_failure` silently drops
+  unknown letters so future canon changes do not blow up the audit
+  path. `add` aggregates in-place. `to_audit_line(bar_date)` renders
+  the per-bar line. `summary_lines(label, n_bars, totals)` renders the
+  two-line window summary with `gate_breakdown_pct` expressed as a
+  share of `fail_gates`.
+- **`engine_scan.scan_candidates(..., counters=None)`.** Backwards-compat
+  keyword. When omitted, a local instance is allocated and discarded.
+  The return signature (a `list[tuple[str, float]]`) is unchanged.
+- **`engine.py` wiring.** `EngineState` carries `scan_funnel_total:
+  ScanCounters` and `n_scan_bars: int`. `_step` allocates a per-bar
+  counter, appends `to_audit_line(bar_date)` to `audit_lines`, and
+  folds the result into the running total. `run_engine` emits the
+  two-line summary just before the `engine_end` line.
+- **`tests/test_scan_counters.py`** (16 cases). Unit tests for
+  defaults, `record_gate_failure` known/unknown letters, in-place
+  `add` aggregation, the audit-line contract, the summary-line
+  contract, and the safe-by-zero-`fail_gates` percent path.
+  Functional tests build hand-rolled `SymbolBundle`s and drive
+  `scan_candidates` through `not_alive`, `already_held`, `blacklisted`,
+  `fail_universe` (low price), `fail_rs` (low rating + missing
+  rating), and `no_pattern` paths without a fundamentals cache. One
+  real `run_engine` invocation on the 12-bar in-memory cache from
+  PR30 confirms the summary lines land in `audit_lines` end-to-end
+  even when `scan_candidates` was never reached (under the 252-bar
+  warmup gate, `n_scan_bars=0` produces an all-zero, percent-safe
+  summary block).
+
+### Sample output
+
+```
+engine_start dates=2020-01-02..2024-06-28 n_bars=1130 effective_signal_start=2020-12-31 warmup_bars=252 n_symbols=5662
+scan_funnel bar=2020-12-31 not_alive=2018 held=0 blacklisted=0 no_row=0 fail_uni=2526 fail_rs=918 no_pattern=109 fail_gates=91 (C=51 A=24 N=10 S=3 L=2 I=1) pass=0
+scan_funnel bar=2021-01-04 not_alive=2014 held=0 blacklisted=0 no_row=0 fail_uni=2533 fail_rs=921 no_pattern=107 fail_gates=87 (C=44 A=27 N=4 S=8 L=3 I=1) pass=0
+...
+scan_funnel_summary window=IS bars=878 total_not_alive=1773504 ... fail_gates=76000 pass=0
+gate_breakdown_pct: C=58.3% A=24.1% N=11.5% S=4.2% L=1.4% I=0.5%
+engine_end equity=100000.00 n_open=0 n_closed=0
+```
+
+### Out of scope
+
+- No strategy or canon changes. `config/canon.yaml` is untouched.
+- No stdout output. PR30 owns stdout; PR31 only writes to `audit_lines`.
+- No new CLI flag — counters are always on (cost is negligible).
+- `scan_candidates` shape is preserved beyond the new keyword argument.
+
 ## [Unreleased] — PR30: feat(backtest) per-bar progress logging
 
 New `src/canslim/backtest/progress.py` and a `--progress-every` CLI

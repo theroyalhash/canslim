@@ -26,6 +26,7 @@ from canslim.backtest.data_prep import (
     passes_universe_numeric,
     slice_to_date,
 )
+from canslim.backtest.scan_counters import ScanCounters
 from canslim.data.fundamentals import as_of as fundamentals_as_of
 from canslim.strategy.ad_rating import snapshot_for as ad_snapshot_for
 from canslim.strategy.canon_view import CanonView
@@ -43,18 +44,31 @@ def scan_candidates(
     portfolio: Portfolio,
     bundles: dict[str, SymbolBundle],
     rs_table: RSTable,
+    counters: ScanCounters | None = None,
 ) -> list[tuple[str, float]]:
-    """Run the gate pipeline and return (symbol, pivot) for entries."""
+    """Run the gate pipeline and return (symbol, pivot) for entries.
+
+    When ``counters`` is provided, the cascade increments it at every
+    rejection point (PR31). Callers that do not care about the funnel
+    can leave it as ``None`` — a local instance is allocated and
+    discarded so existing behaviour and return signature stay intact.
+    """
+    if counters is None:
+        counters = ScanCounters()
     out: list[tuple[str, float]] = []
     for sym, bundle in bundles.items():
         if bar_date not in bundle.alive_dates:
+            counters.not_alive += 1
             continue
         if sym in portfolio.positions:
+            counters.already_held += 1
             continue
         if portfolio.is_blacklisted(sym, bar_date):
+            counters.blacklisted += 1
             continue
         row = latest_row_at(bundle, bar_date)
         if row is None:
+            counters.no_row += 1
             continue
         if not passes_universe_numeric(
             bar_date=bar_date,
@@ -63,13 +77,16 @@ def scan_candidates(
             min_dollar_volume_50d=canon.universe.min_avg_daily_dollar_volume_50d_usd,
             min_avg_shares_50d=canon.universe.min_avg_daily_shares_50d,
         ):
+            counters.fail_universe += 1
             continue
         rs = rs_table.rating(sym)
         if rs is None or rs < canon.l_.rs_entry_threshold:
+            counters.fail_rs += 1
             continue
         bars_sliced = slice_to_date(bundle, bar_date)
         pattern = detect_any(bars_sliced, bar_date=bar_date)
         if pattern is None:
+            counters.no_pattern += 1
             continue
         fundamentals = fundamentals_as_of(cache_dir, sym, bar_date=bar_date)
         ad_snap = ad_snapshot_for(bundle.bars, bar_date)
@@ -86,9 +103,16 @@ def scan_candidates(
             sector_top_ranked=None,
             cache_dir_for_fundamentals=cache_dir,
         )
-        passed, _results = evaluate_all(ctx, canon)
+        passed, results = evaluate_all(ctx, canon)
         if passed:
+            counters.pass_all += 1
             out.append((sym, pattern.pivot))
+        else:
+            counters.fail_gates += 1
+            # ``evaluate_all`` short-circuits at the first non-passing
+            # gate; that result is always the last element of ``results``.
+            if results:
+                counters.record_gate_failure(results[-1].name)
     return out
 
 

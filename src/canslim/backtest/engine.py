@@ -46,6 +46,7 @@ from canslim.backtest.data_prep import (
 from canslim.backtest.engine_fills import fill_pending
 from canslim.backtest.engine_scan import scan_candidates
 from canslim.backtest.progress import ProgressReporter
+from canslim.backtest.scan_counters import ScanCounters, summary_lines
 from canslim.data.bars import load_bars
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.market_state import compute_market_state, snapshot_for
@@ -110,6 +111,12 @@ class EngineState:
     )
     audit_lines: list[str] = field(default_factory=list)
     last_candidates_count: int = 0
+    # PR31 — running window-level total of the per-bar funnel counters.
+    # ``_step`` allocates a fresh ScanCounters each bar, appends its
+    # rendered line to ``audit_lines``, and folds it into this total
+    # before discarding it. ``run_engine`` emits the summary lines.
+    scan_funnel_total: ScanCounters = field(default_factory=ScanCounters)
+    n_scan_bars: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +163,17 @@ def run_engine(
             n_positions=len(state.portfolio.positions),
             n_candidates=state.last_candidates_count,
         )
+
+    # Window-level scan-funnel summary (PR31). Emitted before the
+    # engine_end line so the per-bar lines, summary, and engine_end
+    # form a tidy block at the tail of the audit log.
+    summary_head, summary_breakdown = summary_lines(
+        label=config.window_name or "unnamed",
+        n_bars=state.n_scan_bars,
+        totals=state.scan_funnel_total,
+    )
+    state.audit_lines.append(summary_head)
+    state.audit_lines.append(summary_breakdown)
 
     state.audit_lines.append(
         f"engine_end equity={state.portfolio.equity():.2f} "
@@ -308,6 +326,7 @@ def _step(
 
     # I. Scan for entries (cheap-then-expensive gate pipeline).
     if state.portfolio.can_open(config.canon.sizing.max_open_positions):
+        bar_counters = ScanCounters()
         candidates = scan_candidates(
             bar_date=bar_date,
             cache_dir=config.cache_dir,
@@ -315,7 +334,13 @@ def _step(
             portfolio=state.portfolio,
             bundles=bundles,
             rs_table=state.rs_table,
+            counters=bar_counters,
         )
+        # PR31 — persist the per-bar funnel into the audit log, then
+        # fold into the window-level running total.
+        state.audit_lines.append(bar_counters.to_audit_line(bar_date))
+        state.scan_funnel_total.add(bar_counters)
+        state.n_scan_bars += 1
         state.last_candidates_count = len(candidates)
         entries = plan_entries(
             portfolio=state.portfolio,
