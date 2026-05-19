@@ -5,7 +5,8 @@
 # `canon-change/...` PR with explicit owner approval (per SPEC, ЗАКОН 2).
 #
 # Source of truth: SPEC.md. All values reflect O'Neil book canon.
-# Parameter count: 84 (per SPEC). Counted by `make canon-count` (Phase 2).
+# Parameter count: 86 (per SPEC + PR32a armed-setup extension).
+# Counted by `make canon-count` (Phase 2). History in docs/canon_changelog.md.
 # =============================================================================
 
 version: "1.0.0"
@@ -35,6 +36,11 @@ n_gate:
   n1_lookback_days_52w: 252            # 52-week window (trading days)
   n1_max_distance_from_high: 0.15      # Close within 15% of 52w high
   n2_pivot_buffer_pct: 0.001           # Breakout buffer 0.1% above pivot
+  # --- PR32a armed-setup watchdog (consumed by PR32b) ---
+  setup_window_days: 10                # Trading bars to watch for breakout after
+                                       # a pattern arms a setup (see PR32b).
+  setup_invalidation_pct: 0.08         # Close > 8% below pivot drops the setup.
+                                       # Aligns with O'Neil 7-8% stop heuristic.
   patterns:
     cup_with_handle:
       min_weeks: 5
