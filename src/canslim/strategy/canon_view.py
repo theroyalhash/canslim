@@ -39,6 +39,11 @@ class _NGate:
     lookback_days_52w: int
     max_distance_from_high: float
     pivot_buffer_pct: float
+    # PR32a — armed-setup watchdog parameters consumed by PR32b. See
+    # docs/canon_changelog.md for the canon-change rationale and the
+    # Phase 4 N-split probe artifacts that justify the defaults.
+    setup_window_days: int
+    setup_invalidation_pct: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +203,8 @@ class CanonView:
                 lookback_days_52w=int(n["n1_lookback_days_52w"]),
                 max_distance_from_high=float(n["n1_max_distance_from_high"]),
                 pivot_buffer_pct=float(n["n2_pivot_buffer_pct"]),
+                setup_window_days=int(n["setup_window_days"]),
+                setup_invalidation_pct=float(n["setup_invalidation_pct"]),
             ),
             s=_SGate(
                 breakout_volume_multiplier=float(s["s1_breakout_volume_multiplier"]),
