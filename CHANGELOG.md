@@ -4,6 +4,88 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR32b: feat(backtest) Armed Setup Watchdog (N-gate fix)
+
+This closes the structural N2 wall diagnosed by the Phase 4 N-split
+probe (A4 kitchen-sink IS 2020-01..2024-06 produced `fail_gates=74882`
+with `N=10.3%` of failures and **0 trades**; 70% of N-failures were
+n2 "close just below pivot" near-misses on confirmed O'Neil leaders).
+
+The fix decouples pattern-detection day from breakout day with an
+explicit per-symbol state machine: detect pattern → arm setup → watch
+for `setup_window_days` (10) bars → fire when close > trigger AND
+S/I/M still pass. Canon stays untouched at the gate-threshold level;
+the two new canon params (`n_gate.setup_window_days`,
+`n_gate.setup_invalidation_pct`) shipped in PR32a, not here.
+
+### Added
+
+- **`src/canslim/backtest/armed_setups.py` (new, ~250 LOC).**
+  Frozen+slotted `ArmedSetup` dataclass capturing the geometry at arm
+  time (pivot, right_wall, captured PatternMatch). Four module-level
+  functions form the state machine:
+  * `arm_new_setups` — push (symbol, pattern) pairs from the scan's
+    arm-buffer into the dict; honours already-armed / already-held /
+    blacklisted skip rules; computes trading-day expiry.
+  * `process_armed_setups_passive` — expire / invalidate / drop
+    delisted-or-held. Runs every bar after warmup, including
+    regime-closed stretches.
+  * `process_armed_setups_fire` — emit `EntryOrder` when close breaks
+    pivot AND S-gate (volume) AND I-gate (A/D) pass. C, A, L are
+    intentionally skipped; rationale documented in
+    `docs/pr32_armed_setup_design.md` §5.
+  * `dedup_and_cap_entries` — merge fired-from-armed first, then scan,
+    capped at `max_open_positions - n_open()`.
+- **`engine_scan.scan_candidates(..., arm_buffer=...)`.** New
+  backwards-compat keyword. When provided, every symbol that passes
+  alive+universe+RS+pattern+C+A+N1 but fails N2 specifically is
+  appended as `(sym, PatternMatch)`. The return signature is unchanged.
+- **`engine.EngineState` extension.** New `armed_setups: dict`,
+  `trading_dates: list[date]`, `date_index: dict[date, int]`. The
+  calendar fields are populated once in `run_engine` after
+  `_build_calendar` so arm/expire compute in trading bars.
+- **`engine._step` rewrite.** Existing A-I letters are preserved; new
+  E2 step (passive cleanup) runs every post-warmup bar, and step I is
+  split into I.1–I.5 (fire → scan → dedup armed → arm new → merged
+  plan_entries with capacity cap). See
+  `docs/pr32_armed_setup_design.md` §6 for the diagram.
+- **`ScanCounters` extension.** Four new fields: `armed_new`,
+  `fired_armed`, `expired_armed`, `invalidated_armed`. PR31 cascade
+  fields and PR31 audit-line prefix are preserved verbatim; PR32b only
+  appends `armed=(new=... fired=... expired=... invalidated=...)` to
+  the tail of `to_audit_line` and four totals to `summary_lines`.
+- **`tests/test_pr32_armed_setups.py`** (22 cases). Five test groups:
+  ArmedSetup dataclass invariants (3), arm_buffer collection in
+  scan_candidates (4), passive cleanup transitions (5), active fire
+  success-and-failure modes (6), arming + dedup + capacity (4).
+- **`tests/test_pr32_e2e_mini_backtest.py`** (1 case). Real engine
+  run on a 270-bar SPY+AAPL in-memory cache; confirms the watchdog
+  block is wired into every post-warmup `scan_funnel` line and into
+  the window `scan_funnel_summary`.
+- **`docs/pr32_armed_setup_design.md`** (new). Full architecture
+  write-up: motivation, design alternatives table, state-machine
+  diagram, transition reference, gate-skip rationale, bar-loop
+  ordering, audit signal, resolved open questions, acceptance gate.
+
+### Sample audit signal
+
+```
+scan_funnel bar=2024-06-12 not_alive=2018 held=3 blacklisted=0 no_row=0 fail_uni=2526 fail_rs=918 no_pattern=109 fail_gates=91 (C=51 A=24 N=10 S=3 L=2 I=1) pass=0 armed=(new=7 fired=2 expired=1 invalidated=0)
+...
+scan_funnel_summary window=IS bars=878 total_not_alive=1773504 ... fail_gates=76000 pass=0 armed_new=2150 fired_armed=287 expired_armed=1500 invalidated_armed=363
+```
+
+### Out of scope (per brief)
+
+- No changes to `evaluate_n` or any other gate function.
+- No changes to `patterns.py` (the pattern detector).
+- No changes to `engine_fills.py` (`fill_pending` still owns next-bar-open).
+- No new canon params here — they shipped in PR32a.
+- No `canon.yaml` edits in this PR (ЗАКОН 2 preserved).
+- **DoD #6** (A4 kitchen-sink rerun with `n_trades_OOS ≥ 50` /
+  `n_trades_total ≥ 200`) is owner-side; out of sandbox. Documented
+  acceptance runbook in the PR description.
+
 ## [Unreleased] — PR31: feat(backtest) gate rejection audit counter
 
 New `src/canslim/backtest/scan_counters.py` plus instrumentation in

@@ -35,6 +35,13 @@ from pathlib import Path
 import polars as pl
 
 from canslim._typing_helpers import to_float
+from canslim.backtest.armed_setups import (
+    ArmedSetup,
+    arm_new_setups,
+    dedup_and_cap_entries,
+    process_armed_setups_fire,
+    process_armed_setups_passive,
+)
 from canslim.backtest.data_prep import (
     SymbolBundle,
     alive_symbols_on,
@@ -50,6 +57,7 @@ from canslim.backtest.scan_counters import ScanCounters, summary_lines
 from canslim.data.bars import load_bars
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.market_state import compute_market_state, snapshot_for
+from canslim.strategy.patterns import PatternMatch
 from canslim.strategy.portfolio import Portfolio
 from canslim.strategy.rs_rating import (
     RSTable,
@@ -117,6 +125,14 @@ class EngineState:
     # before discarding it. ``run_engine`` emits the summary lines.
     scan_funnel_total: ScanCounters = field(default_factory=ScanCounters)
     n_scan_bars: int = 0
+    # PR32b — Armed Setup Watchdog state. ``armed_setups`` holds the
+    # live near-miss-N2 dict. ``trading_dates`` and ``date_index`` are
+    # populated once in ``run_engine`` after `_build_calendar` so the
+    # arm/expire logic can compute expiry in trading bars (not calendar
+    # days). ``_step`` reads them via ``state``.
+    armed_setups: dict[str, ArmedSetup] = field(default_factory=dict)
+    trading_dates: list[date] = field(default_factory=list)
+    date_index: dict[date, int] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +158,10 @@ def run_engine(
     )
 
     closes_map = closes_by_symbol(bundles)
+    # PR32b — hand the calendar to EngineState so the watchdog can
+    # compute expiry in trading bars without re-reading SPY.
+    state.trading_dates = trading_dates
+    state.date_index = {d: i for i, d in enumerate(trading_dates)}
     reporter = ProgressReporter(
         window_name=config.window_name,
         total_bars=len(trading_dates),
@@ -280,6 +300,22 @@ def _step(
     if bar_date < effective_start:
         return
 
+    # PR32b — per-bar counter is built early so the armed-setup
+    # watchdog can bump expired_armed / invalidated_armed even when the
+    # M-gate is closed and the scan never runs.
+    bar_counters = ScanCounters()
+
+    # E2. Passive cleanup of armed setups (runs every bar after warmup,
+    # including regime-closed bars — a 200-bar 2022-style bear must not
+    # carry stale setups to the recovery).
+    process_armed_setups_passive(
+        state_armed_setups=state.armed_setups,
+        portfolio=state.portfolio,
+        bundles=bundles,
+        bar_date=bar_date,
+        counters=bar_counters,
+    )
+
     # F. Plan exits first.
     exits = plan_exits(
         portfolio=state.portfolio,
@@ -294,6 +330,12 @@ def _step(
     state.pending_exits.extend(exits)
 
     if not regime_open_now:
+        # PR32b — persist counters even when the bar ends here so the
+        # audit log shows expire/invalidate activity in regime-closed
+        # stretches. We do NOT bump n_scan_bars (no scan ran).
+        if _has_watchdog_activity(bar_counters):
+            state.audit_lines.append(bar_counters.to_audit_line(bar_date))
+            state.scan_funnel_total.add(bar_counters)
         return
 
     # G. RS table refresh (weekly).
@@ -324,9 +366,22 @@ def _step(
     )
     state.pending_addons.extend(addons)
 
-    # I. Scan for entries (cheap-then-expensive gate pipeline).
+    # I. Scan + arm + fire.
     if state.portfolio.can_open(config.canon.sizing.max_open_positions):
-        bar_counters = ScanCounters()
+        # I.1 — fire armed setups first; older signals get capacity priority.
+        fired_entries = process_armed_setups_fire(
+            state_armed_setups=state.armed_setups,
+            portfolio=state.portfolio,
+            bundles=bundles,
+            cache_dir=config.cache_dir,
+            canon=config.canon,
+            rs_table=state.rs_table,
+            bar_date=bar_date,
+            equity_usd=state.portfolio.equity(),
+            counters=bar_counters,
+        )
+        # I.2 — scan for fresh entries and collect arm candidates.
+        arm_buffer: list[tuple[str, PatternMatch]] = []
         candidates = scan_candidates(
             bar_date=bar_date,
             cache_dir=config.cache_dir,
@@ -335,23 +390,67 @@ def _step(
             bundles=bundles,
             rs_table=state.rs_table,
             counters=bar_counters,
+            arm_buffer=arm_buffer,
         )
-        # PR31 — persist the per-bar funnel into the audit log, then
-        # fold into the window-level running total.
-        state.audit_lines.append(bar_counters.to_audit_line(bar_date))
-        state.scan_funnel_total.add(bar_counters)
-        state.n_scan_bars += 1
-        state.last_candidates_count = len(candidates)
-        entries = plan_entries(
+        # I.3 — a symbol that fully passed gates in scan_candidates can
+        # have a stale armed_setups entry from an earlier bar. Drop it so
+        # the watchdog dict stays a strict subset of "near-miss only".
+        for sym, _ in candidates:
+            state.armed_setups.pop(sym, None)
+        # I.4 — arm fresh near-miss setups (the helper handles dedup
+        # against already-armed, already-held, and blacklisted).
+        arm_new_setups(
+            state_armed_setups=state.armed_setups,
+            arm_buffer=arm_buffer,
+            portfolio=state.portfolio,
+            bar_date=bar_date,
+            canon=config.canon,
+            trading_dates=state.trading_dates,
+            date_index=state.date_index,
+            counters=bar_counters,
+        )
+        # I.5 — plan fresh entries via the existing strategy module,
+        # then merge fired-from-armed first and cap at portfolio capacity.
+        fresh_entries = plan_entries(
             portfolio=state.portfolio,
             eligible=candidates,
             bar_date=bar_date,
             equity_usd=state.portfolio.equity(),
             canon=config.canon,
         )
-        state.pending_entries.extend(entries)
+        capacity = config.canon.sizing.max_open_positions - state.portfolio.n_open()
+        merged = dedup_and_cap_entries(
+            fired_entries=fired_entries,
+            fresh_entries=fresh_entries,
+            capacity=capacity,
+        )
+        state.pending_entries.extend(merged)
+        state.last_candidates_count = len(candidates)
+        state.audit_lines.append(bar_counters.to_audit_line(bar_date))
+        state.scan_funnel_total.add(bar_counters)
+        state.n_scan_bars += 1
     else:
+        # No capacity for scan; persist passive-cleanup activity if any.
         state.last_candidates_count = 0
+        if _has_watchdog_activity(bar_counters):
+            state.audit_lines.append(bar_counters.to_audit_line(bar_date))
+            state.scan_funnel_total.add(bar_counters)
+
+
+def _has_watchdog_activity(counters: ScanCounters) -> bool:
+    """True if the watchdog touched the dict this bar.
+
+    Used by ``_step`` to decide whether to persist a per-bar audit line
+    on bars where the entry scan did NOT run (regime-closed or no
+    portfolio capacity). Without this gate, the audit log would carry
+    one empty `scan_funnel bar=...` per bar of a long bear market.
+    """
+    return (
+        counters.armed_new > 0
+        or counters.fired_armed > 0
+        or counters.expired_armed > 0
+        or counters.invalidated_armed > 0
+    )
 
 
 # ---------------------------------------------------------------------------

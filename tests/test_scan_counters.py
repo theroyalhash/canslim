@@ -143,12 +143,15 @@ def test_audit_line_format_contract() -> None:
         gate_I=1,
     )
     line = c.to_audit_line(date(2020, 12, 31))
+    # PR32b appended an `armed=(...)` block at the tail; PR31 prefix is
+    # preserved verbatim. Default-zero armed fields render as zeros.
     assert line == (
         "scan_funnel bar=2020-12-31 "
         "not_alive=2018 held=0 blacklisted=0 no_row=0 "
         "fail_uni=2526 fail_rs=918 no_pattern=109 fail_gates=91 "
         "(C=51 A=24 N=10 S=3 L=2 I=1) "
-        "pass=0"
+        "pass=0 "
+        "armed=(new=0 fired=0 expired=0 invalidated=0)"
     )
 
 
