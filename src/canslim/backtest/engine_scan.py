@@ -31,12 +31,12 @@ from canslim.data.fundamentals import as_of as fundamentals_as_of
 from canslim.strategy.ad_rating import snapshot_for as ad_snapshot_for
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.gates import EntryContext, evaluate_all
-from canslim.strategy.patterns import detect_any
+from canslim.strategy.patterns import PatternMatch, detect_any
 from canslim.strategy.portfolio import Portfolio
 from canslim.strategy.rs_rating import RSTable
 
 
-def scan_candidates(
+def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts clarity
     *,
     bar_date: date,
     cache_dir: Path,
@@ -45,6 +45,7 @@ def scan_candidates(
     bundles: dict[str, SymbolBundle],
     rs_table: RSTable,
     counters: ScanCounters | None = None,
+    arm_buffer: list[tuple[str, PatternMatch]] | None = None,
 ) -> list[tuple[str, float]]:
     """Run the gate pipeline and return (symbol, pivot) for entries.
 
@@ -52,6 +53,13 @@ def scan_candidates(
     rejection point (PR31). Callers that do not care about the funnel
     can leave it as ``None`` — a local instance is allocated and
     discarded so existing behaviour and return signature stay intact.
+
+    When ``arm_buffer`` is provided (PR32b), every symbol that passed
+    alive+universe+RS+pattern+C+A+N1 but failed N2 specifically (i.e.
+    close below the pivot trigger) is appended as ``(symbol, pattern)``
+    so the engine can arm a setup for a later breakout day. N1 fails
+    (too far from 52w high) and earlier short-circuits are NOT captured
+    — they are not near-miss breakouts.
     """
     if counters is None:
         counters = ScanCounters()
@@ -112,7 +120,19 @@ def scan_candidates(
             # ``evaluate_all`` short-circuits at the first non-passing
             # gate; that result is always the last element of ``results``.
             if results:
-                counters.record_gate_failure(results[-1].name)
+                last = results[-1]
+                counters.record_gate_failure(last.name)
+                # PR32b — capture N2-only fails (pattern is intact, close
+                # is below the breakout trigger). ``reason`` is set by
+                # ``evaluate_n`` to e.g. "n2.close=99.50<trigger=100.10".
+                # N1 fails (too far from 52w high) and gates upstream of
+                # N (C/A) are not near-miss breakouts — do not arm them.
+                if (
+                    arm_buffer is not None
+                    and last.name == "N"
+                    and last.reason.startswith("n2.close")
+                ):
+                    arm_buffer.append((sym, pattern))
     return out
 
 

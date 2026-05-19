@@ -64,6 +64,16 @@ class ScanCounters:
     fail_gates: int = 0
     pass_all: int = 0
 
+    # PR32b — Armed Setup Watchdog activity. Each field is bumped by the
+    # state machine in `canslim.backtest.armed_setups`. The fields are
+    # disjoint and additive to the cascade fields above (i.e. a symbol
+    # that passes alive+universe+RS+pattern+C+A+N1 but fails N2 lands in
+    # both `fail_gates` AND `armed_new` on the same bar).
+    armed_new: int = 0  # setups newly armed this bar
+    fired_armed: int = 0  # armed setups that broke pivot and fired
+    expired_armed: int = 0  # armed setups dropped by window expiry
+    invalidated_armed: int = 0  # armed setups dropped by close <= invalidation
+
     # Per-gate breakdown of `fail_gates`. Increments by exactly one each
     # time a gate evaluation short-circuits — the letter of the first
     # non-passing GateResult. The capital-letter suffixes are the
@@ -98,7 +108,11 @@ class ScanCounters:
         """Return the number of symbols that flowed through the cascade.
 
         Useful for the window-summary line to render totals as percentages
-        without recomputing the sum from raw fields.
+        without recomputing the sum from raw fields. The PR32b watchdog
+        counters (`armed_new`, `fired_armed`, `expired_armed`,
+        `invalidated_armed`) are deliberately EXCLUDED — they represent
+        post-cascade events on a subset of `fail_gates`, not new visits
+        through the cascade. Including them would double-count symbols.
         """
         return (
             self.not_alive
@@ -113,7 +127,12 @@ class ScanCounters:
         )
 
     def to_audit_line(self, bar_date: date) -> str:
-        """One-line, grep-friendly rendering for ``state.audit_lines``."""
+        """One-line, grep-friendly rendering for ``state.audit_lines``.
+
+        The PR31 prefix is preserved verbatim so existing log consumers
+        (`grep "scan_funnel bar=" report.md`) keep working. PR32b appends
+        a new `armed=...` block at the tail so older parsers tolerate it.
+        """
         return (
             f"scan_funnel bar={bar_date.isoformat()} "
             f"not_alive={self.not_alive} held={self.already_held} "
@@ -122,7 +141,10 @@ class ScanCounters:
             f"no_pattern={self.no_pattern} fail_gates={self.fail_gates} "
             f"(C={self.gate_C} A={self.gate_A} N={self.gate_N} "
             f"S={self.gate_S} L={self.gate_L} I={self.gate_I}) "
-            f"pass={self.pass_all}"
+            f"pass={self.pass_all} "
+            f"armed=(new={self.armed_new} fired={self.fired_armed} "
+            f"expired={self.expired_armed} "
+            f"invalidated={self.invalidated_armed})"
         )
 
 
@@ -153,6 +175,11 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
         f"no_pattern={totals.no_pattern}",
         f"fail_gates={totals.fail_gates}",
         f"pass={totals.pass_all}",
+        # PR32b watchdog totals — appended so PR31 consumers are unaffected.
+        f"armed_new={totals.armed_new}",
+        f"fired_armed={totals.fired_armed}",
+        f"expired_armed={totals.expired_armed}",
+        f"invalidated_armed={totals.invalidated_armed}",
     ]
     head = " ".join(parts)
     gate_pct = " ".join(
