@@ -31,13 +31,21 @@ from canslim.backtest.scan_counters import ScanCounters
 from canslim.data.fundamentals import as_of as fundamentals_as_of
 from canslim.strategy.ad_rating import snapshot_for as ad_snapshot_for
 from canslim.strategy.canon_view import CanonView
-from canslim.strategy.gates import EntryContext, evaluate_all
+from canslim.strategy.gates import EntryContext
 from canslim.strategy.patterns import PatternMatch, detect_any
 from canslim.strategy.portfolio import Portfolio
 from canslim.strategy.rs_rating import RSTable
+from canslim.strategy.variants import CanonStrategy, StrategyVariant
+from canslim.universe.runtime_filter import UniverseFilterFn
+
+# Module-level singleton so the default path pays zero per-call
+# construction cost. ``CanonStrategy`` is a thin adapter over
+# ``evaluate_all`` so sharing one instance across the engine has no
+# behavioural consequence — the variant is stateless.
+_DEFAULT_VARIANT: StrategyVariant = CanonStrategy()
 
 
-def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts clarity
+def scan_candidates(  # noqa: PLR0912, PLR0915 — single linear cascade; splitting hurts clarity
     *,
     bar_date: date,
     cache_dir: Path,
@@ -49,6 +57,8 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
     arm_buffer: list[tuple[str, PatternMatch]] | None = None,
     ca_fail_sink: CAFailSink | None = None,
     window_label: str = "",
+    strategy_variant: StrategyVariant | None = None,
+    universe_filter: UniverseFilterFn | None = None,
 ) -> list[tuple[str, float]]:
     """Run the gate pipeline and return (symbol, pivot) for entries.
 
@@ -78,6 +88,13 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
     for sym, bundle in bundles.items():
         if bar_date not in bundle.alive_dates:
             counters.not_alive += 1
+            continue
+        # Issue #44 Gap 2 — PIT runtime universe filter. Evaluated
+        # after the alive check (cheapest first) and before the
+        # already-held / blacklisted checks because filter rejects are
+        # a property of the symbol+bar regardless of portfolio state.
+        if universe_filter is not None and not universe_filter(sym, bar_date):
+            counters.universe_filter_rejected += 1
             continue
         if sym in portfolio.positions:
             counters.already_held += 1
@@ -122,7 +139,8 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
             sector_top_ranked=None,
             cache_dir_for_fundamentals=cache_dir,
         )
-        passed, results = evaluate_all(ctx, canon)
+        variant = strategy_variant or _DEFAULT_VARIANT
+        passed, results = variant.evaluate_entry(ctx, canon)
         if passed:
             counters.pass_all += 1
             out.append((sym, pattern.pivot))

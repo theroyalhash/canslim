@@ -75,6 +75,8 @@ from canslim.strategy.strategy import (
     plan_regime_exit,
     update_position_tracking,
 )
+from canslim.strategy.variants import StrategyVariant
+from canslim.universe.runtime_filter import UniverseFilterFn
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +108,14 @@ class EngineConfig:
     # Lifecycle (open + close) is owned by the caller (run_backtest
     # CLI wrapper); engine treats it as a write-only handle.
     ca_fail_sink: CAFailSink | None = None
+    # Issue #44 Gap 1 — pluggable strategy variant. ``None`` resolves
+    # to the module-level ``CanonStrategy()`` singleton inside
+    # ``scan_candidates`` so the default path is byte-identical to
+    # pre-PR44 behaviour.
+    strategy_variant: StrategyVariant | None = None
+    # Issue #44 Gap 2 — PIT universe filter. ``None`` skips the
+    # filter branch in ``scan_candidates`` entirely.
+    universe_filter: UniverseFilterFn | None = None
 
 
 @dataclass(slots=True)
@@ -399,6 +409,8 @@ def _step(
             arm_buffer=arm_buffer,
             ca_fail_sink=config.ca_fail_sink,
             window_label=config.window_name,
+            strategy_variant=config.strategy_variant,
+            universe_filter=config.universe_filter,
         )
         # I.3 — a symbol that fully passed gates in scan_candidates can
         # have a stale armed_setups entry from an earlier bar. Drop it so
