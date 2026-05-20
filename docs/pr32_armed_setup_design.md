@@ -2,7 +2,7 @@
 
 **Module**: `src/canslim/backtest/armed_setups.py`
 **Engine wiring**: `src/canslim/backtest/engine.py` (`_step` steps E2 + I.1–I.5)
-**Canon params**: `n_gate.setup_window_days = 20`, `n_gate.setup_invalidation_pct = 0.15` (PR32a defaults; relaxed in PR32c after empirical A4 acceptance run)
+**Canon params**: `n_gate.setup_window_days = 10`, `n_gate.setup_invalidation_pct = 0.08` (PR32a defaults; PR32c relax was empirically reverted by PR32d — see `docs/canon_changelog.md`)
 **Owner**: theroyalhash
 **Author**: agent <agent@perplexity.ai>
 

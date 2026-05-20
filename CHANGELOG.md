@@ -4,6 +4,38 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR32d: canon-change(n_gate) revert PR32c — empirical failure on A4
+
+First SOP-driven canon-change revert. The PR32c relax
+(`setup_window_days: 10 → 20`, `setup_invalidation_pct: 0.08 → 0.15`)
+was measured against the PR32b baseline on VPS and produced no
+meaningful trade-count improvement (95 → 100 total, 16 → 17 OOS) and
+a regression on OOS equity ($-94,610 → $-93,139). Diagnostic: the
+widened window blocks re-arm on the same symbol for longer, dropping
+`armed_new` 34% and exactly cancelling the downstream conversion
+improvement. Bottleneck is upstream of the watchdog — separate
+streams.
+
+### Changed
+
+- `config/canon.yaml::n_gate.setup_window_days`: **20 → 10** (restore PR32a default)
+- `config/canon.yaml::n_gate.setup_invalidation_pct`: **0.15 → 0.08** (restore PR32a default)
+
+### Tests
+
+- `tests/test_pr32a_canon_extension.py`: assertions restored to original PR32a defaults.
+
+### Docs
+
+- `docs/canon_changelog.md`: PR32c entry annotated with `**Validated 2026-05-20 — FAIL.**`; new PR32d entry appended with full diagnostic table and rationale.
+- `docs/pr32_armed_setup_design.md`: header canon-param line synced.
+
+### Out of scope
+
+- No code changes (engine, scan, counters, armed_setups module untouched).
+- No new canon keys (value-only revert, param count unchanged at 86).
+- No upstream fixes for the diagnosed bottlenecks (`arm_buffer`, C/A gate funnel) — tracked as Phase 4.x probes.
+
 ## [Unreleased] — chore(docs): canon-change lifecycle SOP
 
 Adds `docs/canon_change_lifecycle.md` — the in-repo procedural source
