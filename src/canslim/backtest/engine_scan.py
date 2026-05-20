@@ -26,6 +26,7 @@ from canslim.backtest.data_prep import (
     passes_universe_numeric,
     slice_to_date,
 )
+from canslim.backtest.probe_ca_fails import CAFailSink
 from canslim.backtest.scan_counters import ScanCounters
 from canslim.data.fundamentals import as_of as fundamentals_as_of
 from canslim.strategy.ad_rating import snapshot_for as ad_snapshot_for
@@ -46,6 +47,8 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
     rs_table: RSTable,
     counters: ScanCounters | None = None,
     arm_buffer: list[tuple[str, PatternMatch]] | None = None,
+    ca_fail_sink: CAFailSink | None = None,
+    window_label: str = "",
 ) -> list[tuple[str, float]]:
     """Run the gate pipeline and return (symbol, pivot) for entries.
 
@@ -60,6 +63,14 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
     so the engine can arm a setup for a later breakout day. N1 fails
     (too far from 52w high) and earlier short-circuits are NOT captured
     — they are not near-miss breakouts.
+
+    When ``ca_fail_sink`` is provided (Issue #38 probe), every C or A
+    gate failure is streamed to that sink with the failing ``reason``
+    and ``value`` (already populated by evaluate_c / evaluate_a).
+    ``window_label`` is embedded in each row so a single probe run can
+    carry IS and OOS in the same CSV. Strictly diagnostic: when the
+    sink is ``None`` (production path) no extra branch fires and
+    behaviour is bit-identical to PR32d.
     """
     if counters is None:
         counters = ScanCounters()
@@ -133,6 +144,19 @@ def scan_candidates(  # noqa: PLR0912 — single linear cascade; splitting hurts
                     and last.reason.startswith("n2.close")
                 ):
                     arm_buffer.append((sym, pattern))
+                # Issue #38 probe — stream the C/A fail tuple to the
+                # diagnostic sink. ``last.value`` is already populated
+                # by evaluate_c / evaluate_a (None for no-data reasons,
+                # the failing metric for parametric reasons).
+                if ca_fail_sink is not None and last.name in ("C", "A"):
+                    ca_fail_sink.write(
+                        bar_date=bar_date,
+                        window=window_label,
+                        symbol=sym,
+                        letter=last.name,
+                        reason=last.reason,
+                        metric_value=last.value,
+                    )
     return out
 
 

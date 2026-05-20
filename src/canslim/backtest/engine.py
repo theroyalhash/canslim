@@ -52,6 +52,7 @@ from canslim.backtest.data_prep import (
 )
 from canslim.backtest.engine_fills import fill_pending
 from canslim.backtest.engine_scan import scan_candidates
+from canslim.backtest.probe_ca_fails import CAFailSink
 from canslim.backtest.progress import ProgressReporter
 from canslim.backtest.scan_counters import ScanCounters, summary_lines
 from canslim.data.bars import load_bars
@@ -100,6 +101,11 @@ class EngineConfig:
     symbols: list[str]
     window_name: str = ""
     progress_every: int = 0
+    # Issue #38 probe — optional C/A fail-reason sink. When non-None,
+    # scan_candidates streams every C / A gate failure tuple here.
+    # Lifecycle (open + close) is owned by the caller (run_backtest
+    # CLI wrapper); engine treats it as a write-only handle.
+    ca_fail_sink: CAFailSink | None = None
 
 
 @dataclass(slots=True)
@@ -391,6 +397,8 @@ def _step(
             rs_table=state.rs_table,
             counters=bar_counters,
             arm_buffer=arm_buffer,
+            ca_fail_sink=config.ca_fail_sink,
+            window_label=config.window_name,
         )
         # I.3 — a symbol that fully passed gates in scan_candidates can
         # have a stale armed_setups entry from an earlier bar. Drop it so

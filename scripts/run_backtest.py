@@ -44,6 +44,7 @@ from canslim.backtest.metrics import (
     BacktestMetrics,
     compute_metrics,
 )
+from canslim.backtest.probe_ca_fails import CAFailSink
 from canslim.config import load_canon
 from canslim.strategy.canon_view import CanonView
 from scripts._bootstrap import load_env
@@ -109,6 +110,21 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "appear in real-time under `nohup ... > stdout.txt 2>&1 &`."
         ),
     )
+    # Issue #38 probe — optional diagnostic. When set, every C / A gate
+    # failure tuple is streamed to the given CSV (single file for both
+    # IS and OOS — the `window` column disambiguates). Bit-identical to
+    # production when absent.
+    p.add_argument(
+        "--probe-c-a-reasons",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path. When set, the engine streams every C or A "
+            "gate failure as a CSV row (bar_date,window,symbol,letter,"
+            "reason,metric_value). Diagnostic only — no effect on "
+            "production behaviour when omitted (Issue #38)."
+        ),
+    )
     return p.parse_args(argv)
 
 
@@ -157,12 +173,16 @@ def _run_window(
     canon: CanonView,
     symbols: list[str],
     progress_every: int = 0,
+    ca_fail_sink: CAFailSink | None = None,
 ) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
     """Run the engine over one window.
 
     Returns (metrics, equity_curve, audit_lines, portfolio). The portfolio
     is returned alongside the curve so the caller can re-slice closed_trades
     when splitting an OOS window into OOS + holdout.
+
+    ``ca_fail_sink`` (Issue #38) is opt-in: the CLI wrapper opens it
+    once across both windows so a single CSV carries IS and OOS rows.
     """
     cfg = EngineConfig(
         cache_dir=cache_dir,
@@ -173,6 +193,7 @@ def _run_window(
         symbols=symbols,
         window_name=label,
         progress_every=progress_every,
+        ca_fail_sink=ca_fail_sink,
     )
     portfolio, equity_curve, audit = run_engine(cfg)
     metrics = compute_metrics(
@@ -442,58 +463,77 @@ def main(argv: list[str] | None = None) -> int:
         argv=([sys.argv[0], *argv]) if argv is not None else sys.argv,
     )
 
-    is_metrics: BacktestMetrics | None
-    is_audit: list[str] | None
-    if args.skip_is:
-        is_metrics = None
-        is_audit = None
-    else:
-        is_metrics, _is_curve, is_audit, _is_portfolio = _run_window(
-            label="IS",
+    # Issue #38 — open the probe sink once so a single CSV carries IS
+    # and OOS rows. When the flag is absent ``probe_sink`` is None and
+    # the engine path stays bit-identical to current main.
+    probe_sink: CAFailSink | None = None
+    if args.probe_c_a_reasons is not None:
+        probe_sink = CAFailSink(path=args.probe_c_a_reasons)
+        probe_sink.open()
+        print(f"[probe] streaming C/A fails to {args.probe_c_a_reasons}")
+
+    try:
+        is_metrics: BacktestMetrics | None
+        is_audit: list[str] | None
+        if args.skip_is:
+            is_metrics = None
+            is_audit = None
+        else:
+            is_metrics, _is_curve, is_audit, _is_portfolio = _run_window(
+                label="IS",
+                cache_dir=args.cache_dir,
+                start=args.is_start,
+                end=args.is_end,
+                starting_equity=args.starting_equity,
+                canon=canon,
+                symbols=symbols,
+                progress_every=args.progress_every,
+                ca_fail_sink=probe_sink,
+            )
+
+        oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
+            label="OOS",
             cache_dir=args.cache_dir,
-            start=args.is_start,
-            end=args.is_end,
+            start=args.oos_start,
+            end=args.oos_end,
             starting_equity=args.starting_equity,
             canon=canon,
             symbols=symbols,
             progress_every=args.progress_every,
+            ca_fail_sink=probe_sink,
         )
 
-    oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
-        label="OOS",
-        cache_dir=args.cache_dir,
-        start=args.oos_start,
-        end=args.oos_end,
-        starting_equity=args.starting_equity,
-        canon=canon,
-        symbols=symbols,
-        progress_every=args.progress_every,
-    )
+        holdout_metrics: BacktestMetrics | None = None
+        if args.holdout_start is not None:
+            # Re-slice the SAME continuous OOS run into OOS (pre-holdout) +
+            # Holdout. The engine ran one simulation; positions carry state.
+            oos_metrics, holdout_metrics = _split_oos_into_oos_and_holdout(
+                equity_curve=oos_curve,
+                portfolio=oos_portfolio,
+                holdout_start=args.holdout_start,
+            )
 
-    holdout_metrics: BacktestMetrics | None = None
-    if args.holdout_start is not None:
-        # Re-slice the SAME continuous OOS run into OOS (pre-holdout) +
-        # Holdout. The engine ran one simulation; positions carry state.
-        oos_metrics, holdout_metrics = _split_oos_into_oos_and_holdout(
-            equity_curve=oos_curve,
-            portfolio=oos_portfolio,
-            holdout_start=args.holdout_start,
+        _write_report(
+            args.report_out,
+            canon_version=canon.version,
+            is_metrics=is_metrics,
+            oos_metrics=oos_metrics,
+            holdout_metrics=holdout_metrics,
+            is_audit=is_audit,
+            oos_audit=oos_audit,
+            args=args,
+            provenance_block=provenance,
         )
-
-    _write_report(
-        args.report_out,
-        canon_version=canon.version,
-        is_metrics=is_metrics,
-        oos_metrics=oos_metrics,
-        holdout_metrics=holdout_metrics,
-        is_audit=is_audit,
-        oos_audit=oos_audit,
-        args=args,
-        provenance_block=provenance,
-    )
-    print(f"report written: {args.report_out}")
-    passed, _ = _gate_status(is_metrics, oos_metrics)
-    return 0 if passed else 1
+        print(f"report written: {args.report_out}")
+        passed, _ = _gate_status(is_metrics, oos_metrics)
+        return 0 if passed else 1
+    finally:
+        if probe_sink is not None:
+            probe_sink.close()
+            print(
+                f"[probe] wrote {probe_sink.rows_written} C/A fail rows "
+                f"to {args.probe_c_a_reasons}"
+            )
 
 
 if __name__ == "__main__":
