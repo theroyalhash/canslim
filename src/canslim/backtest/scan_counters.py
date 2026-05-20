@@ -55,6 +55,11 @@ class ScanCounters:
     """
 
     not_alive: int = 0
+    # Issue #44 Gap 2 — PIT runtime universe filter rejections.
+    # Disjoint from `not_alive` and from the downstream cascade
+    # fields; bumped by ``scan_candidates`` when ``EngineConfig
+    # .universe_filter`` returns False for a symbol+bar.
+    universe_filter_rejected: int = 0
     already_held: int = 0
     blacklisted: int = 0
     no_row: int = 0
@@ -113,9 +118,13 @@ class ScanCounters:
         `invalidated_armed`) are deliberately EXCLUDED — they represent
         post-cascade events on a subset of `fail_gates`, not new visits
         through the cascade. Including them would double-count symbols.
+        The PR44 ``universe_filter_rejected`` field IS included here
+        because each filter reject is one cascade visit terminated
+        early, mirroring ``not_alive`` semantics.
         """
         return (
             self.not_alive
+            + self.universe_filter_rejected
             + self.already_held
             + self.blacklisted
             + self.no_row
@@ -129,11 +138,16 @@ class ScanCounters:
     def to_audit_line(self, bar_date: date) -> str:
         """One-line, grep-friendly rendering for ``state.audit_lines``.
 
-        The PR31 prefix is preserved verbatim so existing log consumers
-        (`grep "scan_funnel bar=" report.md`) keep working. PR32b appends
-        a new `armed=...` block at the tail so older parsers tolerate it.
+        The PR31 prefix and PR32b ``armed=(...)`` tail are preserved
+        verbatim so existing log consumers keep working. PR44 (Gap 2)
+        appends a ``uni_filter=N`` token ONLY when ``N > 0``, so
+        runs that do not pass ``--universe-filter`` produce a line
+        byte-identical to the post-PR32b format pinned by
+        ``test_audit_line_format_contract``. The summary line
+        (``scan_funnel_summary``) carries the running total under
+        ``total_uni_filter=`` regardless.
         """
-        return (
+        base = (
             f"scan_funnel bar={bar_date.isoformat()} "
             f"not_alive={self.not_alive} held={self.already_held} "
             f"blacklisted={self.blacklisted} no_row={self.no_row} "
@@ -146,6 +160,9 @@ class ScanCounters:
             f"expired={self.expired_armed} "
             f"invalidated={self.invalidated_armed})"
         )
+        if self.universe_filter_rejected > 0:
+            return f"{base} uni_filter={self.universe_filter_rejected}"
+        return base
 
 
 def _pct(part: int, whole: int) -> float:
@@ -167,6 +184,7 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
     parts = [
         f"scan_funnel_summary window={label} bars={n_bars}",
         f"total_not_alive={totals.not_alive}",
+        f"total_uni_filter={totals.universe_filter_rejected}",
         f"total_held={totals.already_held}",
         f"total_blacklisted={totals.blacklisted}",
         f"total_no_row={totals.no_row}",

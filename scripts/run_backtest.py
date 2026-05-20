@@ -45,6 +45,8 @@ from canslim.backtest.metrics import (
     compute_metrics,
 )
 from canslim.backtest.probe_ca_fails import CAFailSink
+from canslim.strategy.variants import StrategyVariant, get_variant, list_variants
+from canslim.universe.runtime_filter import UniverseFilterFn, make_filter
 from canslim.config import load_canon
 from canslim.strategy.canon_view import CanonView
 from scripts._bootstrap import load_env
@@ -108,6 +110,32 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Emit a progress line every N bars (default 20). Set to 0 to "
             "disable. Progress lines are `print(..., flush=True)` so they "
             "appear in real-time under `nohup ... > stdout.txt 2>&1 &`."
+        ),
+    )
+    # Issue #44 Gap 1 — pluggable strategy variant. Default `canon`
+    # is the literal CAN SLIM cascade; future variants register in
+    # ``canslim.strategy.variants``.
+    p.add_argument(
+        "--strategy-variant",
+        type=str,
+        default="canon",
+        choices=list_variants(),
+        help=(
+            "Entry-gate cascade variant. 'canon' = literal CAN SLIM "
+            "(default; current behaviour). Future variants register via "
+            "src/canslim/strategy/variants/."
+        ),
+    )
+    # Issue #44 Gap 2 — runtime PIT universe filter YAML.
+    p.add_argument(
+        "--universe-filter",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to a YAML file with runtime universe filter "
+            "params (min_market_cap, max_market_cap, exclude_sectors, "
+            "require_ipo_age_days). Applied PIT per bar. Default: None "
+            "= no runtime filter."
         ),
     )
     # Issue #38 probe — optional diagnostic. When set, every C / A gate
@@ -174,6 +202,8 @@ def _run_window(
     symbols: list[str],
     progress_every: int = 0,
     ca_fail_sink: CAFailSink | None = None,
+    strategy_variant: StrategyVariant | None = None,
+    universe_filter: UniverseFilterFn | None = None,
 ) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
     """Run the engine over one window.
 
@@ -194,6 +224,8 @@ def _run_window(
         window_name=label,
         progress_every=progress_every,
         ca_fail_sink=ca_fail_sink,
+        strategy_variant=strategy_variant,
+        universe_filter=universe_filter,
     )
     portfolio, equity_curve, audit = run_engine(cfg)
     metrics = compute_metrics(
@@ -461,7 +493,30 @@ def main(argv: list[str] | None = None) -> int:
         overrides_path=overrides_path,
         universe_path=args.universe,
         argv=([sys.argv[0], *argv]) if argv is not None else sys.argv,
+        # Issue #44 Gap 1 — emit the strategy-variant line in reports.
+        strategy_variant=args.strategy_variant,
     )
+
+    # Issue #44 Gap 1 — resolve the strategy variant once for both
+    # windows. Default `canon` produces byte-identical behaviour to
+    # the pre-PR44 default path.
+    variant = get_variant(args.strategy_variant)
+
+    # Issue #44 Gap 2 — build the runtime universe filter from the
+    # optional YAML. Absent flag = no filter = pre-PR44 behaviour.
+    universe_filter: UniverseFilterFn | None = None
+    if args.universe_filter is not None:
+        import yaml  # local import keeps PyYAML out of the default import path
+
+        filter_cfg = yaml.safe_load(args.universe_filter.read_text()) or {}
+        universe_filter = make_filter(
+            args.cache_dir,
+            min_market_cap=filter_cfg.get("min_market_cap"),
+            max_market_cap=filter_cfg.get("max_market_cap"),
+            exclude_sectors=filter_cfg.get("exclude_sectors"),
+            require_ipo_age_days=filter_cfg.get("require_ipo_age_days"),
+        )
+        print(f"[universe-filter] loaded {args.universe_filter}")
 
     # Issue #38 — open the probe sink once so a single CSV carries IS
     # and OOS rows. When the flag is absent ``probe_sink`` is None and
@@ -489,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
                 symbols=symbols,
                 progress_every=args.progress_every,
                 ca_fail_sink=probe_sink,
+                strategy_variant=variant,
+                universe_filter=universe_filter,
             )
 
         oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
@@ -501,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
             symbols=symbols,
             progress_every=args.progress_every,
             ca_fail_sink=probe_sink,
+            strategy_variant=variant,
+            universe_filter=universe_filter,
         )
 
         holdout_metrics: BacktestMetrics | None = None

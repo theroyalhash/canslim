@@ -113,6 +113,7 @@ def render_provenance_block(
     argv: list[str] | None = None,
     repo_root: Path | None = None,
     now: datetime | None = None,
+    strategy_variant: str | None = None,
 ) -> str:
     """Build the Markdown provenance block for a backtest report.
 
@@ -153,6 +154,14 @@ def render_provenance_block(
     snapshot = _effective_canon_yaml_dump(canon_dict)
     snapshot_indented = "\n".join("    " + ln for ln in snapshot.splitlines())
 
+    # Issue #44 Gap 1 — strategy variant provenance. Only emitted
+    # when explicitly passed, so reports generated before PR44 are
+    # bit-identical when re-rendered with the default args.
+    variant_line = (
+        f"- Strategy variant: {strategy_variant}\n"
+        if strategy_variant is not None
+        else ""
+    )
     return (
         "## Run provenance\n\n"
         f"- Timestamp UTC: {now.strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
@@ -162,6 +171,7 @@ def render_provenance_block(
         f"- Override file: {override_field}\n"
         f"- Universe file: {universe_path} "
         f"(count={universe_count}, sha256: {universe_sha})\n"
+        f"{variant_line}"
         f"- CLI args: {_cli_echo(argv)}\n\n"
         "### Effective canon snapshot\n\n"
         f"{snapshot_indented}\n\n"
