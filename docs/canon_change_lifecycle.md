@@ -8,6 +8,10 @@ or a separate Canslim engineer instance — should be able to drive a
 canon-change PR end-to-end by following only this file, without
 verbal handoff.
 
+SOP version: v2 (2026-05-20) — adds §4a probe-first law and §8a
+fast-path revert. See `docs/canon_changelog.md` for canon history;
+this file governs the process, not the content.
+
 ---
 
 ## 1. Purpose
@@ -128,6 +132,69 @@ requesting review.
       `scan_funnel_summary` aggregates relevant to the change
       (e.g. `armed_new / fired_armed / expired_armed` for an N-gate
       change). The table is the empirical anchor of the "rationale".
+- [ ] **PR description cites the probe artifact** establishing the
+      binding constraint (see §4a). For exception cases, the
+      `exception: owner override` tag is present in the
+      `docs/canon_changelog.md` entry with a one-line rationale.
+
+## 4a. Probe-first law (binding-constraint citation)
+
+A canon-change PR that mutates an existing scalar value MUST cite a
+probe-findings artifact establishing the **binding constraint** that
+the change targets. "Binding constraint" means: the empirical driver
+of the metric the change is trying to move — not a hypothesis about
+which knob might help.
+
+### What counts as a valid probe citation
+
+- A run artifact under `runs/<probe>/` produced by a diagnostic CLI
+  flag (e.g. `--probe-c-a-reasons`), summarised in a
+  `docs/probe_*.md` writeup, that shows the specific dimension being
+  relaxed is responsible for a measurable share of the failing
+  metric. Examples:
+  - "C/A funnel probe at `docs/probe_p_ca_fail_reasons.md` shows
+    `c1.eps_yoy=*<0.15` accounts for 37% of all C-gate rejects on the
+    A4 IS run; this PR relaxes `c1.eps_yoy` from 0.15 to 0.12."
+  - "Armed-setup-expiry probe at `docs/probe_n_expiry.md` shows
+    median time-to-fire = 14 bars across `fired_armed` events; this
+    PR widens `setup_window_days` from 10 to 14."
+
+### What does NOT satisfy probe-first
+
+- "Intuition" or "feel".
+- "O'Neil canon says X" — the original canon is the value we are
+  trying to move away from; quoting it as justification is circular.
+- "Kitchen-sink rationale" — i.e. relaxing several gates at once
+  because one of them might help. The whole point of the probe is to
+  pick the binding gate.
+- A baseline run alone. A baseline tells you what current canon
+  yields; only a probe tells you which canon dimension is binding.
+  The two are complementary; both are usually needed in the PR
+  description, but only the probe satisfies §4a.
+
+### Exceptions (no probe required)
+
+- **First-of-phase canon-change introducing new keys**
+  (PR32a-style extension) where no prior baseline exists to probe.
+- **Pure structural reshape** (rename / regroup) with no value
+  change.
+- **Reverts** — see §8 / §8a. They cite the failed acceptance run
+  instead.
+- **Owner-decision overrides** logged in `docs/canon_changelog.md`
+  with an explicit `exception: owner override` tag and a one-line
+  rationale. Use sparingly; each exception is process debt and
+  should be backfilled with a probe in a follow-up PR when feasible.
+
+### Why this law
+
+The PR32c → PR32d cycle (canon-relax → validation FAIL → revert) was
+empirically more expensive than the original PR32b feature build.
+Had PR32c been gated on a probe-findings citation, we would have run
+the C/A probe first, seen that the watchdog window was not the
+binding constraint, and skipped PR32c entirely. Cost of one
+failed-guess canon-change cycle: 1 forward PR + 1 acceptance run +
+1 revert PR + 1 follow-up run = ~4 cycles. Cost of probe-first:
+1 probe PR + 1 probe run = ~2 cycles.
 
 ## 5. Review gate
 
@@ -250,6 +317,72 @@ When validation fails (§6 step 5):
 - The forward entry and the revert entry both remain in the changelog
   forever. Append-only is a design property, not a recommendation.
 
+See §8a for the fast-path applicable to most failed-acceptance
+reverts.
+
+## 8a. Fast-path revert (restoring a prior validated state)
+
+When the revert restores values to the most recent `**Validated**`
+entry in `docs/canon_changelog.md`, the revert PR follows a
+shortened protocol — **same diff shape as §8**, but the review and
+approval ceremony is reduced. The forward PR being reverted was an
+open experiment that failed acceptance; the revert is a mechanical
+rollback whose content is uniquely determined by the changelog entry
+it reverses.
+
+### Conditions for fast-path eligibility (ALL must hold)
+
+- The diff in `config/canon.yaml` is **exactly the inverse** of the
+  forward PR being reverted, per `git diff` — with the
+  provenance-comment line as the only allowed delta (the revert
+  comment carries its own `# PR<N+k>: ... (revert PR<N>)` tag, see
+  §8).
+- The forward PR being reverted has **no `**Validated**` line** in
+  `docs/canon_changelog.md`. It was open, and validation failed.
+- Tests pin the **restored** values, not new ones. No new test
+  files.
+- **No `src/` edits, no engine, no scan, no docs** beyond the
+  `docs/canon_changelog.md` revert entry and the `CHANGELOG.md`
+  `[Unreleased]` block.
+
+### What the fast-path DROPS vs §3–§5
+
+- **No standalone agent-written brief** in `docs/<topic>.md`. The
+  `docs/canon_changelog.md` revert entry IS the brief.
+- **No standalone deep-verify writeup.** The reviewer (owner)
+  confirms the inverse-diff property by running
+  `git diff main -- config/canon.yaml` on the revert branch, plus
+  the assertion in the PR description that the diff is the exact
+  inverse.
+- **No baseline-table requirement** in the PR description. The
+  failed-acceptance-run report path in the changelog entry is the
+  evidence.
+- **No §4a probe-first citation requirement.** A failed-experiment
+  revert is justified by the empirical failure itself, not by a new
+  probe.
+
+### What the fast-path KEEPS
+
+- The branch convention `canon-change/revert-pr<N>-<topic>`.
+- The PR title convention from §8 (`canon-change(<gate>): PR<N+k>
+  revert PR<N> — <one-line reason>`).
+- The append-only `docs/canon_changelog.md` entry citing the
+  failed-run report path, git sha, and one-paragraph diagnostic of
+  what regressed.
+- The `CHANGELOG.md` `[Unreleased]` block.
+- Owner squash-merge approval. Self-merge still forbidden.
+- Green CI (`make ci-local`).
+
+### Out of fast-path — full §3–§5 ceremony required
+
+- **Reverting a `**Validated**` entry.** This is a behavioural
+  rollback, not a failed-experiment cleanup; it needs probe-first
+  rationale per §4a.
+- **Partial revert** (reverting some but not all keys touched by
+  the forward PR). The asymmetry obscures the audit trail.
+- **Revert combined with any other canon mutation.** Always one PR
+  per axis of change.
+
 ## 9. Guardrails NOT in code (honest accounting)
 
 Today's enforcement is procedural. Things that are **not** automated
@@ -308,6 +441,16 @@ Each future-hardening item gets its own `chore(ci)` PR when prioritized.
   canon-change PRs ship in advance, then features consume the
   parameters.
 
+- **PR32d (#37) — fast-path revert example (retroactively
+  conformant).** Restored `n_gate.setup_window_days` and
+  `n_gate.setup_invalidation_pct` to PR32a values after PR32c failed
+  A4 acceptance. The inverse-diff property held; PR32c had no
+  `**Validated**` line in `docs/canon_changelog.md` at the time of
+  the revert. Under SOP v2, PR32d would have shipped without a
+  standalone brief — the changelog revert entry alone is the
+  rationale, and the inverse-diff property is mechanically
+  verifiable from `git diff main -- config/canon.yaml`.
+
 When opening the next canon-change PR, link to this SOP from the PR
 description (e.g. `Process: see docs/canon_change_lifecycle.md`) and
-follow §4 verbatim.
+follow §4 (or §8a, for fast-path reverts) verbatim.

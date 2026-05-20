@@ -4,6 +4,28 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — chore(docs): SOP v2 — probe-first + fast-path revert
+
+### Docs
+
+- `docs/canon_change_lifecycle.md`: new `§4a Probe-first law`
+  requires every value-mutating canon-change PR to cite a
+  probe-findings artifact establishing the binding constraint the
+  change targets. Exceptions enumerated (first-of-phase key
+  introductions, structural reshapes, reverts, explicit owner
+  overrides logged in the changelog). Motivated by the empirical
+  cost of the PR32c → PR32d cycle (~4 cycles for a guess-and-revert
+  vs ~2 for probe-then-canon).
+- `docs/canon_change_lifecycle.md`: new `§8a Fast-path revert`
+  defines a shortened ceremony for reverts that mechanically
+  restore a prior validated state (inverse-diff property, forward
+  PR has no `**Validated**` line, no `src/` or test changes). Drops
+  the standalone brief / deep-verify / baseline table / probe
+  citation; keeps the branch + title conventions, changelog entry,
+  `CHANGELOG.md` block, owner squash-merge, and green CI. PR32d
+  added to §10 as the retroactive worked example.
+- Header note bumps the SOP version to v2 (2026-05-20).
+
 ## [Unreleased] — PR32d: canon-change(n_gate) revert PR32c — empirical failure on A4
 
 First SOP-driven canon-change revert. The PR32c relax
