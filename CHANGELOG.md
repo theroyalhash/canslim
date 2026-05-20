@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — chore(docs): canon-change lifecycle SOP
+
+Adds `docs/canon_change_lifecycle.md` — the in-repo procedural source
+of truth for canon-change PRs (branch conventions, required diff
+contents, review gate, post-merge validation flow, baseline registry,
+revert protocol, honest accounting of not-yet-automated guardrails,
+and PR32a / PR32b / PR32c as worked examples). Docs-only; no code,
+no canon edits, no test changes, no CI hooks.
+
 ## [Unreleased] — PR32c: canon-change(n_gate) Armed Setup window relax
 
 Follow-up canon-change PR after the PR32b A4 acceptance run
