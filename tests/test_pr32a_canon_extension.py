@@ -42,13 +42,13 @@ def real_canon() -> CanonView:
 
 
 def test_canon_view_parses_setup_window_days(real_canon: CanonView) -> None:
-    """Default on-disk value pinned at 20 trading bars (PR32c: 10 -> 20)."""
-    assert real_canon.n.setup_window_days == 20
+    """Default on-disk value pinned at 10 trading bars (PR32d reverted PR32c)."""
+    assert real_canon.n.setup_window_days == 10
 
 
 def test_canon_view_parses_setup_invalidation_pct(real_canon: CanonView) -> None:
-    """Default on-disk value pinned at 15% below pivot (PR32c: 0.08 -> 0.15)."""
-    assert real_canon.n.setup_invalidation_pct == pytest.approx(0.15)
+    """Default on-disk value pinned at 8% below pivot (PR32d reverted PR32c)."""
+    assert real_canon.n.setup_invalidation_pct == pytest.approx(0.08)
 
 
 def test_canon_view_setup_params_are_typed(real_canon: CanonView) -> None:

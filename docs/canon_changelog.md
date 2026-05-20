@@ -88,3 +88,65 @@ addressed in a follow-up after PR32c is measured.
 - Owner approval: theroyalhash, session 2026-05-20.
 - Baseline artifact: `runs/phase4_pr32_a4/report.md` on VPS (PR32b
   HEAD `130921383e5f20e83d3f93ccbe9d9b51c4782df2`).
+
+**Validated 2026-05-20 — FAIL.** Acceptance run on VPS
+(`runs/phase4_pr32c_a4/report.md`, PR32c HEAD
+`a6cb620575f6e6135ec509d971d2690dc4600f6a`) produced 100 trades total
+/ 17 OOS / equity OOS -3.93% — essentially indistinguishable from
+PR32b baseline (95 / 16 / -2.18%) and a regression on equity. Reverted
+by PR32d.
+
+## 2026-05-20 — PR32d: revert PR32c (armed-setup window relax)
+
+First empirical revert under the canon-change SOP
+(`docs/canon_change_lifecycle.md`). PR32c relaxed
+`setup_window_days: 10 → 20` and `setup_invalidation_pct: 0.08 → 0.15`
+on the hypothesis that the original PR32a defaults were too tight to
+express the strategy on real data. The acceptance run on VPS
+(`runs/phase4_pr32c_a4/`) refuted that hypothesis on the metrics that
+matter:
+
+| Metric             | PR32b baseline | PR32c (relaxed) | Δ |
+|--------------------|---------------:|----------------:|--:|
+| n_trades_total     |             95 |             100 | +5 |
+| n_trades_OOS       |             16 |              17 | +1 |
+| equity_OOS final   |     $94,610.93 |      $93,139.00 | **-$1,471** |
+| Calmar_OOS         |         -0.437 |          -0.468 | **worse** |
+| armed_new total    |          1,163 |             770 | **-393 (-34%)** |
+| fired_armed total  |            121 |             120 | -1 |
+| expire-rate        |          45.6% |           56.8% | **+11.2pp** |
+| invalidate-rate    |          35.4% |           13.4% | -22pp |
+| fire-rate          |          10.4% |           15.6% | +5.2pp |
+
+Diagnostic: relaxing the watchdog parameters did the mechanical thing
+(invalidations fell as drift threshold widened, fire-rate rose as
+fewer setups died early), but **failed to increase the trade count
+because `armed_new` itself dropped 34%**. The widened window holds a
+symbol in the `armed_setups` dict longer, blocking re-arm attempts on
+the same symbol — a hidden cooldown effect not anticipated in PR32c’s
+design. Net upstream supply of armed setups went DOWN, exactly
+cancelling the downstream conversion improvement.
+
+Second-order reading: the PR32c failure says the bottleneck is **not**
+in watchdog parameters. The real ceiling sits upstream of the
+watchdog (in `arm_buffer` capture rules in `engine_scan.py`, or in
+the C/A gate funnel which still rejects ~90% of candidates even on
+the A4 kitchen-sink override). Those are separate work streams,
+tracked as Phase 4.x probes; this revert simply restores the canon to
+the state under which PR32b was first measured.
+
+Changes (canon-only):
+
+- `n_gate.setup_window_days: 20 → 10` — restores PR32a default.
+- `n_gate.setup_invalidation_pct: 0.15 → 0.08` — restores PR32a default.
+
+The forward (PR32c) and revert (PR32d) entries both stay in this log
+— append-only history per the SOP. The PR32c entry above is annotated
+with its `**Validated ... FAIL.**` line.
+
+- Param count: **86 → 86** (no new keys, value-only revert).
+- Owner approval: theroyalhash, session 2026-05-20.
+- Failed-run artifact: `runs/phase4_pr32c_a4/report.md` on VPS
+  (PR32c HEAD `a6cb620575f6e6135ec509d971d2690dc4600f6a`).
+- Restored baseline: `runs/phase4_pr32_a4/report.md` (PR32b HEAD
+  `130921383e5f20e83d3f93ccbe9d9b51c4782df2`).
