@@ -42,13 +42,13 @@ def real_canon() -> CanonView:
 
 
 def test_canon_view_parses_setup_window_days(real_canon: CanonView) -> None:
-    """Default on-disk value pinned at 10 trading bars."""
-    assert real_canon.n.setup_window_days == 10
+    """Default on-disk value pinned at 20 trading bars (PR32c: 10 -> 20)."""
+    assert real_canon.n.setup_window_days == 20
 
 
 def test_canon_view_parses_setup_invalidation_pct(real_canon: CanonView) -> None:
-    """Default on-disk value pinned at 8% below pivot."""
-    assert real_canon.n.setup_invalidation_pct == pytest.approx(0.08)
+    """Default on-disk value pinned at 15% below pivot (PR32c: 0.08 -> 0.15)."""
+    assert real_canon.n.setup_invalidation_pct == pytest.approx(0.15)
 
 
 def test_canon_view_setup_params_are_typed(real_canon: CanonView) -> None:
@@ -86,7 +86,7 @@ def test_canon_view_override_path_bumps_setup_window_days(tmp_path: Path) -> Non
     """An overrides file targeting the new key must reach ``CanonView``.
 
     Validates the override mechanism still works on params introduced
-    after the original canon. We bump ``setup_window_days`` 10 -> 15
+    after the original canon. We override ``setup_window_days`` to 15
     via the documented ``overrides_path`` kwarg of ``load_canon``.
     """
     overrides_path = tmp_path / "canon_overrides.yaml"
@@ -107,5 +107,5 @@ def test_canon_view_override_path_bumps_setup_window_days(tmp_path: Path) -> Non
     merged = load_canon(overrides_path=overrides_path)
     canon = CanonView.from_dict(merged)
     assert canon.n.setup_window_days == 15
-    # And the sibling override key is preserved at its on-disk default.
+    # And the sibling override key is preserved at the override value.
     assert canon.n.setup_invalidation_pct == pytest.approx(0.08)

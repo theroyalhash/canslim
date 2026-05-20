@@ -4,6 +4,43 @@ All notable changes to this project are documented here.
 Format: Keep a Changelog. This project follows Semantic Versioning at the
 package level (`src/canslim/__init__.py`).
 
+## [Unreleased] — PR32c: canon-change(n_gate) Armed Setup window relax
+
+Follow-up canon-change PR after the PR32b A4 acceptance run
+(`runs/phase4_pr32_a4/`, PR32b engine on A4 kitchen-sink overrides)
+closed with 95 trades total / 16 OOS — short of the DoD #6 gate of
+200/50. Armed funnel showed 45.6% expire rate and 35.4% invalidation
+rate, both signalling that the PR32a defaults were too tight.
+
+### Changed
+
+- `config/canon.yaml::n_gate.setup_window_days`: **10 → 20**.
+  Doubles the breakout watch horizon from ~2 weeks to ~4 weeks.
+- `config/canon.yaml::n_gate.setup_invalidation_pct`: **0.08 → 0.15**.
+  Widens the drift-invalidation threshold from 8% to 15% below pivot.
+
+### Tests
+
+- `tests/test_pr32a_canon_extension.py`: assertions updated to pin the
+  new on-disk defaults (`setup_window_days == 20`,
+  `setup_invalidation_pct == 0.15`). The override-injection test is
+  unchanged in behaviour — verifies that the override path still
+  reaches `CanonView` regardless of the on-disk default.
+
+### Docs
+
+- `docs/canon_changelog.md`: full entry for PR32c with the empirical
+  funnel-breakdown table, rationale per param, and expected next-run
+  effects.
+- `docs/pr32_armed_setup_design.md`: header canon-param line updated.
+
+### Out of scope
+
+- No code changes (engine, scan, counters, armed_setups module).
+- No new canon keys (value-only change, param count unchanged at 86).
+- No fix for trade quality / Calmar / exit logic. Those are
+  follow-ups after this canon-change is measured on the next A4 run.
+
 ## [Unreleased] — PR32b: feat(backtest) Armed Setup Watchdog (N-gate fix)
 
 This closes the structural N2 wall diagnosed by the Phase 4 N-split
