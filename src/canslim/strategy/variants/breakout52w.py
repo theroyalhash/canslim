@@ -291,6 +291,17 @@ class Breakout52wStrategy:
     """52-week breakout variant — Hypothesis C (FINAL Phase-4 variant)."""
 
     name = "breakout52w"
+    # PR52 — BUG-FIX. Pre-PR52 these two upstream pre-filters were
+    # hardcoded at canon defaults (rs >= 85, canonical pattern) in
+    # ``engine_scan.scan_candidates``. That meant the variant's own
+    # L_relaxed=70 and 52-week breakout signal could only fire on
+    # symbols that had ALREADY passed canon RS>=85 AND canon pattern
+    # detection — making the relaxation effectively dead code
+    # (acceptance: 13 IS / 3 OOS trades). Lowering ``l_rs_threshold``
+    # to 70 and dropping the canonical-pattern pre-filter lets the
+    # variant's own ``_evaluate_b`` actually see candidates.
+    l_rs_threshold = 70
+    requires_canonical_pattern = False
 
     def __init__(self, params: BreakoutParams | None = None) -> None:
         self.params = params if params is not None else BreakoutParams.from_yaml()

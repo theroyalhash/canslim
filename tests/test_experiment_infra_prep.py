@@ -242,6 +242,9 @@ class _AlwaysPassVariant:
     the dispatch reaches the variant rather than always running canon."""
 
     name = "test-always-pass"
+    # PR52 — satisfy the extended StrategyVariant Protocol.
+    l_rs_threshold = 85
+    requires_canonical_pattern = True
 
     def evaluate_entry(self, ctx: EntryContext, canon: CanonView) -> tuple[bool, list[GateResult]]:
         return True, []

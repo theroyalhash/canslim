@@ -59,6 +59,17 @@ class MomentumStrategy:
     """Pluggable variant implementing the P -> M -> MOM cascade."""
 
     name = "momentum"
+    # PR52 — Momentum's evaluate_entry does not consult
+    # ``ctx.pattern`` (the P / M / MOM cascade is regime + features
+    # only) nor ``ctx.rs_table`` (it reads ``rs_rank_252`` from the
+    # features cache instead). Despite that, we keep the upstream
+    # pre-filters at canon defaults (rs >= 85, canonical pattern
+    # required) so this PR is purely a bug-fix scoped to breakout52w
+    # — changing Momentum's upstream surface would invalidate the
+    # PR47 acceptance run and is intentionally deferred to a separate
+    # issue ("momentum unconstrained universe").
+    l_rs_threshold = 85
+    requires_canonical_pattern = True
 
     def __init__(self, params: MomentumParams | None = None) -> None:
         self.params = params if params is not None else MomentumParams()

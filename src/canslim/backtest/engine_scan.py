@@ -115,15 +115,33 @@ def scan_candidates(  # noqa: PLR0912, PLR0915 — single linear cascade; splitt
         ):
             counters.fail_universe += 1
             continue
+        # PR52 — the L-gate upstream pre-filter is now variant-aware.
+        # Each variant declares ``l_rs_threshold`` on its class; canon
+        # variants keep the canon.yaml threshold (85), relaxed variants
+        # (breakout52w = 70) let more symbols through. ``canon.yaml`` is
+        # NOT mutated — the canon L-gate itself still reads
+        # ``canon.l_.rs_entry_threshold`` inside ``evaluate_l``; we only
+        # mirror the value on the variant class so the upstream filter
+        # has a single source per variant.
+        variant = strategy_variant or _DEFAULT_VARIANT
         rs = rs_table.rating(sym)
-        if rs is None or rs < canon.l_.rs_entry_threshold:
+        if rs is None or rs < variant.l_rs_threshold:
             counters.fail_rs += 1
             continue
         bars_sliced = slice_to_date(bundle, bar_date)
-        pattern = detect_any(bars_sliced, bar_date=bar_date)
-        if pattern is None:
-            counters.no_pattern += 1
-            continue
+        # PR52 — canonical pattern pre-filter is also variant-aware.
+        # Variants that self-validate the entry signal (52-week
+        # breakout, pure momentum-by-design — see each variant's class
+        # comment) skip ``detect_any`` and run with ``ctx.pattern=None``.
+        # The variant body is responsible for any pattern-like check.
+        pattern: PatternMatch | None
+        if variant.requires_canonical_pattern:
+            pattern = detect_any(bars_sliced, bar_date=bar_date)
+            if pattern is None:
+                counters.no_pattern += 1
+                continue
+        else:
+            pattern = None
         fundamentals = fundamentals_as_of(cache_dir, sym, bar_date=bar_date)
         ad_snap = ad_snapshot_for(bundle.bars, bar_date)
         ad_row = bundle.bars.filter(pl.col("bar_date") == bar_date)
@@ -139,11 +157,18 @@ def scan_candidates(  # noqa: PLR0912, PLR0915 — single linear cascade; splitt
             sector_top_ranked=None,
             cache_dir_for_fundamentals=cache_dir,
         )
-        variant = strategy_variant or _DEFAULT_VARIANT
         passed, results = variant.evaluate_entry(ctx, canon)
         if passed:
             counters.pass_all += 1
-            out.append((sym, pattern.pivot))
+            # PR52 — when the canonical pattern was skipped, fall back
+            # to today's close as the pivot. EntryOrder semantics treat
+            # ``pivot`` as the reference price for fill + add-on
+            # triggers; for a 52-week breakout that reference is the
+            # close on the breakout bar.
+            pivot_price = (
+                pattern.pivot if pattern is not None else float(row["close"])  # type: ignore[arg-type]
+            )
+            out.append((sym, pivot_price))
         else:
             counters.fail_gates += 1
             # ``evaluate_all`` short-circuits at the first non-passing
@@ -160,7 +185,12 @@ def scan_candidates(  # noqa: PLR0912, PLR0915 — single linear cascade; splitt
                     arm_buffer is not None
                     and last.name == "N"
                     and last.reason.startswith("n2.close")
+                    and pattern is not None
                 ):
+                    # PR52 — only canonical-pattern variants can hit
+                    # the N gate; ``pattern is not None`` is a
+                    # belt-and-braces guard so the arm-buffer schema
+                    # stays ``tuple[str, PatternMatch]``.
                     arm_buffer.append((sym, pattern))
                 # Issue #38 probe — stream the C/A fail tuple to the
                 # diagnostic sink. ``last.value`` is already populated
