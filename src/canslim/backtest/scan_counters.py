@@ -49,6 +49,20 @@ GATE_LETTERS: Final[tuple[str, ...]] = ("C", "A", "N", "S", "L", "I")
 # iterate this without polluting the canon audit line.
 SEPA_LETTERS: Final[tuple[str, ...]] = ("T", "R", "Q")
 
+# PR47 (Issue #47) — letters emitted by the Pure Momentum variant.
+# ``M`` collides with the canon m-gate label conceptually but never
+# in GateResult.name (canon evaluates m-gate at portfolio level, not
+# via a per-symbol GateResult). The mapping below explicitly resolves
+# each letter to its dataclass attribute, so the audit-line token
+# names remain unambiguous (``gate_M_regime`` vs hypothetical canon
+# ``gate_M``).
+MOMENTUM_LETTERS: Final[tuple[str, ...]] = ("P", "M", "MOM")
+_MOMENTUM_LETTER_TO_ATTR: Final[dict[str, str]] = {
+    "P": "gate_P",
+    "M": "gate_M_regime",
+    "MOM": "gate_MOM",
+}
+
 
 @dataclass(slots=True)
 class ScanCounters:
@@ -103,21 +117,34 @@ class ScanCounters:
     gate_T: int = 0  # noqa: N815
     gate_R: int = 0  # noqa: N815
     gate_Q: int = 0  # noqa: N815
+    # PR47 (Issue #47) — Pure Momentum variant adds P (prerequisites),
+    # M_regime (SPY > MA200), MOM (mom_12_1 >= p90). Default zero on
+    # canon and SEPA runs.
+    gate_P: int = 0  # noqa: N815
+    gate_M_regime: int = 0  # noqa: N815
+    gate_MOM: int = 0  # noqa: N815
 
     def record_gate_failure(self, letter: str) -> None:
         """Increment ``gate_<letter>`` if ``letter`` is a registered gate letter.
 
-        Recognises canon letters (C/A/N/S/L/I, PR31) and SEPA letters
-        (T/R/Q, PR46). Unknown letters are tolerated (no-op) so a
-        future variant adding new letters cannot blow up the audit
-        path before its counter fields are declared.
+        Recognises canon letters (C/A/N/S/L/I, PR31), SEPA letters
+        (T/R/Q, PR46), and Momentum letters (P/M/MOM, PR47). Unknown
+        letters are tolerated (no-op) so a future variant adding new
+        letters cannot blow up the audit path before its counter
+        fields are declared.
+
+        The Momentum ``M`` letter maps to ``gate_M_regime`` (not
+        ``gate_M``) because the dataclass attribute name has to be
+        unambiguous in summary tokens — see
+        ``_MOMENTUM_LETTER_TO_ATTR``.
         """
-        if letter not in GATE_LETTERS and letter not in SEPA_LETTERS:
+        if letter in GATE_LETTERS or letter in SEPA_LETTERS:
+            attr = f"gate_{letter}"
+            setattr(self, attr, getattr(self, attr) + 1)
             return
-        # Dataclass slots forbid arbitrary attrs, but every gate_* field
-        # is declared above, so ``setattr`` is safe.
-        attr = f"gate_{letter}"
-        setattr(self, attr, getattr(self, attr) + 1)
+        momentum_attr = _MOMENTUM_LETTER_TO_ATTR.get(letter)
+        if momentum_attr is not None:
+            setattr(self, momentum_attr, getattr(self, momentum_attr) + 1)
 
     def add(self, other: ScanCounters) -> None:
         """In-place sum each integer field of ``other`` into ``self``."""
@@ -183,6 +210,11 @@ class ScanCounters:
             base = f"{base} uni_filter={self.universe_filter_rejected}"
         if self.gate_T or self.gate_R or self.gate_Q:
             base = f"{base} sepa=(T={self.gate_T} R={self.gate_R} Q={self.gate_Q})"
+        if self.gate_P or self.gate_M_regime or self.gate_MOM:
+            base = (
+                f"{base} momentum=(P={self.gate_P} "
+                f"M_regime={self.gate_M_regime} MOM={self.gate_MOM})"
+            )
         return base
 
 
@@ -224,6 +256,11 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
         f"total_gate_T={totals.gate_T}",
         f"total_gate_R={totals.gate_R}",
         f"total_gate_Q={totals.gate_Q}",
+        # PR47 Momentum-letter totals. Same rationale as SEPA —
+        # substring-matched downstream, always appended.
+        f"total_gate_P={totals.gate_P}",
+        f"total_gate_M_regime={totals.gate_M_regime}",
+        f"total_gate_MOM={totals.gate_MOM}",
     ]
     head = " ".join(parts)
     gate_pct = " ".join(
@@ -234,4 +271,10 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
     return head, breakdown
 
 
-__all__ = ["GATE_LETTERS", "ScanCounters", "summary_lines"]
+__all__ = [
+    "GATE_LETTERS",
+    "MOMENTUM_LETTERS",
+    "SEPA_LETTERS",
+    "ScanCounters",
+    "summary_lines",
+]

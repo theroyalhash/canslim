@@ -1,0 +1,266 @@
+"""Pure Momentum strategy variant (Hypothesis B control, Issue #47).
+
+Andreas Clenow-style "Stocks on the Move" cascade:
+
+    P (prerequisites) -> M (market regime via SPY MA200) -> MOM (mom_12_1 >= p90)
+
+The variant ignores fundamentals entirely; the canon CAN SLIM gates
+(C/A/N/S/L/I) are NOT consulted. The point is a control arm against
+SEPA (Issue #46) and canon — if Momentum's OOS Calmar matches or
+exceeds canon, the bottleneck is the universe / sizing / exit logic,
+not the entry-gate cascade.
+
+The cross-sectional p90 threshold is precomputed by
+``scripts/precompute_momentum_thresholds.py``; this variant only
+reads it. Missing parquet -> hard fail with ``mom.no_threshold``
+reason so the operator can grep for the misconfiguration in audit.
+
+References:
+    * Clenow, A. *Stocks on the Move* (2015), Ch. 7 (12-1 momentum),
+      Ch. 8 (regime filter).
+    * Jegadeesh & Titman, "Returns to Buying Winners and Selling
+      Losers", *Journal of Finance* 48 (1993).
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from canslim.backtest.momentum_thresholds import load_p90_threshold
+from canslim.data.bars import load_bars
+from canslim.strategy.canon_view import CanonView
+from canslim.strategy.gates import EntryContext, GateResult
+from canslim.strategy.market_state import compute_market_state, snapshot_for
+
+# SPY proxy lives at the engine-wide ``SPY_SYMBOL`` already, but
+# importing the constant would couple this module to ``engine`` and
+# pull a wider dependency than needed; the literal is fine here.
+_SPY_SYMBOL = "SPY"
+
+
+@dataclass(frozen=True, slots=True)
+class MomentumParams:
+    """Pure-Momentum tuning surface (Issue #47 §1)."""
+
+    # Liquidity floor — matches SEPA's T-template default so the two
+    # variants compete on equivalent universes.
+    dollar_volume_min: float = 5_000_000.0
+    # 12-1 momentum needs ~252 trading days of history.
+    min_history_bars: int = 252
+    # When False, the MOM gate degenerates to "mom_12_1 > 0". Used by
+    # tests to assert the gate fires without the precomputed cache.
+    use_p90_threshold: bool = True
+
+
+class MomentumStrategy:
+    """Pluggable variant implementing the P -> M -> MOM cascade."""
+
+    name = "momentum"
+
+    def __init__(self, params: MomentumParams | None = None) -> None:
+        self.params = params if params is not None else MomentumParams()
+        # Instance-level cache of the SPY regime DataFrame. Keyed by
+        # the absolute cache_dir string so multiple engines under the
+        # same process do not collide.
+        self._regime_cache: dict[str, object] = {}
+
+    # ------------------------------------------------------------------
+    # Cascade
+    # ------------------------------------------------------------------
+
+    def evaluate_entry(
+        self,
+        ctx: EntryContext,
+        canon: CanonView,
+    ) -> tuple[bool, list[GateResult]]:
+        # `canon` is part of the Protocol surface but the Pure Momentum
+        # variant ignores all canon parameters by design; the argument
+        # is kept so the dispatch site can pass canon uniformly.
+        del canon
+        results: list[GateResult] = []
+        cache_dir = ctx.cache_dir_for_fundamentals
+        if not isinstance(cache_dir, Path):
+            cache_dir = Path(str(cache_dir))
+
+        # P-block — hard prerequisites in the order specified in the brief.
+        p_pass, p_result = self._evaluate_p(ctx, cache_dir)
+        results.append(p_result)
+        if not p_pass:
+            return False, results
+
+        # M-block — SPY regime filter.
+        m_pass, m_result = self._evaluate_m(cache_dir, ctx.bar_date)
+        results.append(m_result)
+        if not m_pass:
+            return False, results
+
+        # MOM — final ranking gate via precomputed p90 threshold.
+        mom_pass, mom_result = self._evaluate_mom(ctx, cache_dir)
+        results.append(mom_result)
+        if not mom_pass:
+            return False, results
+
+        return True, results
+
+    # ------------------------------------------------------------------
+    # P — prerequisites
+    # ------------------------------------------------------------------
+
+    def _evaluate_p(
+        self,
+        ctx: EntryContext,
+        cache_dir: Path,
+    ) -> tuple[bool, GateResult]:
+        """Eligibility prerequisites; failure modes are disjoint reasons."""
+        # Local import keeps the module-level surface small and avoids
+        # a circular dependency if the feature cache ever grows to
+        # import strategy code.
+        from canslim.backtest.features_cache import features_as_of
+
+        feat = features_as_of(cache_dir, ctx.symbol, bar_date=ctx.bar_date)
+        if feat is None:
+            return False, GateResult(name="P", passed=False, reason="p.no_features")
+
+        slope = feat.get("ma200_slope_50d")
+        if slope is None or float(slope) <= 0:
+            return False, GateResult(
+                name="P",
+                passed=False,
+                reason="p.no_uptrend",
+                value=(None if slope is None else float(slope)),
+            )
+
+        dv50 = feat.get("dollar_volume_50d")
+        if dv50 is None or float(dv50) < self.params.dollar_volume_min:
+            return False, GateResult(
+                name="P",
+                passed=False,
+                reason="p.illiquid",
+                value=(None if dv50 is None else float(dv50)),
+            )
+
+        if ctx.bars_to_date.height < self.params.min_history_bars:
+            return False, GateResult(
+                name="P",
+                passed=False,
+                reason="p.history_short",
+                value=float(ctx.bars_to_date.height),
+            )
+
+        return True, GateResult(name="P", passed=True, reason="p.ok")
+
+    # ------------------------------------------------------------------
+    # M — market regime via SPY MA200
+    # ------------------------------------------------------------------
+
+    def _evaluate_m(
+        self,
+        cache_dir: Path,
+        bar_date: date,
+    ) -> tuple[bool, GateResult]:
+        """SPY close >= SMA200(SPY). Missing SPY bars -> regime_unknown."""
+        regime = self._regime_frame(cache_dir)
+        if regime is None:
+            return False, GateResult(name="M", passed=False, reason="m.no_spy_bars")
+        snapshot = snapshot_for(regime, bar_date)  # type: ignore[arg-type]
+        if snapshot is None or snapshot.spy_sma200 is None:
+            return False, GateResult(
+                name="M",
+                passed=False,
+                reason="m.regime_unknown",
+            )
+        if not snapshot.above_sma200:
+            return False, GateResult(
+                name="M",
+                passed=False,
+                reason="m.regime_off",
+                value=float(snapshot.spy_close),
+            )
+        return True, GateResult(
+            name="M",
+            passed=True,
+            reason="m.regime_on",
+            value=float(snapshot.spy_close),
+        )
+
+    def _regime_frame(self, cache_dir: Path) -> object | None:
+        """Lazily compute and cache the SPY regime frame for this engine."""
+        key = str(cache_dir.resolve())
+        if key in self._regime_cache:
+            return self._regime_cache[key]
+        spy_bars = load_bars(cache_dir, _SPY_SYMBOL)
+        if spy_bars.is_empty():
+            self._regime_cache[key] = None
+            return None
+        # Reuse the canon m-gate computation for SMA200 + DD; we only
+        # consume `above_sma200`, but keeping the same producer avoids
+        # divergence with the canon path.
+        frame = compute_market_state(spy_bars)
+        self._regime_cache[key] = frame
+        return frame
+
+    # ------------------------------------------------------------------
+    # MOM — final momentum gate
+    # ------------------------------------------------------------------
+
+    def _evaluate_mom(  # noqa: PLR0911 -- each early return is a distinct failure reason
+        self,
+        ctx: EntryContext,
+        cache_dir: Path,
+    ) -> tuple[bool, GateResult]:
+        """mom_12_1 >= cross-sectional p90 (or > 0 when threshold disabled)."""
+        from canslim.backtest.features_cache import features_as_of
+
+        feat = features_as_of(cache_dir, ctx.symbol, bar_date=ctx.bar_date)
+        # P already short-circuited a missing features row, but the
+        # belt-and-braces None guard keeps mypy + future call paths happy.
+        if feat is None:
+            return False, GateResult(name="MOM", passed=False, reason="mom.no_features")
+        mom = feat.get("mom_12_1")
+        if mom is None:
+            return False, GateResult(name="MOM", passed=False, reason="mom.no_score")
+        mom_f = float(mom)
+
+        if not self.params.use_p90_threshold:
+            # Zero-threshold mode — purely positive 12-1 momentum.
+            if mom_f <= 0:
+                return False, GateResult(
+                    name="MOM",
+                    passed=False,
+                    reason="mom.non_positive",
+                    value=mom_f,
+                )
+            return True, GateResult(name="MOM", passed=True, reason="mom.pass", value=mom_f)
+
+        threshold = load_p90_threshold(cache_dir, ctx.bar_date)
+        if threshold is None:
+            return False, GateResult(
+                name="MOM",
+                passed=False,
+                reason="mom.no_threshold",
+                value=mom_f,
+            )
+        if mom_f < threshold:
+            return False, GateResult(
+                name="MOM",
+                passed=False,
+                reason="mom.below_p90",
+                value=mom_f,
+            )
+        return True, GateResult(name="MOM", passed=True, reason="mom.pass", value=mom_f)
+
+
+@functools.lru_cache(maxsize=1)
+def default_momentum_strategy() -> MomentumStrategy:
+    """Module-level singleton convenience (mirrors CanonStrategy usage)."""
+    return MomentumStrategy()
+
+
+__all__ = [
+    "MomentumParams",
+    "MomentumStrategy",
+    "default_momentum_strategy",
+]
