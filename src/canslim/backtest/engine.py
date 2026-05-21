@@ -116,6 +116,10 @@ class EngineConfig:
     # Issue #44 Gap 2 — PIT universe filter. ``None`` skips the
     # filter branch in ``scan_candidates`` entirely.
     universe_filter: UniverseFilterFn | None = None
+    # Issue #50 — variant-gated breakeven-after-1R exit flag. Default
+    # False to keep the canon plan_exits cascade byte-identical; the
+    # CLI / breakout52w variant flips it on.
+    enable_breakeven_after_1r: bool = False
 
 
 @dataclass(slots=True)
@@ -342,6 +346,7 @@ def _step(
             if sym in bundles
         },
         canon=config.canon,
+        enable_breakeven_after_1r=config.enable_breakeven_after_1r,
     )
     state.pending_exits.extend(exits)
 

@@ -137,12 +137,16 @@ def test_get_variant_canon_returns_canon_strategy() -> None:
 
 
 def test_get_variant_unknown_raises() -> None:
-    # PR46 registered `sepa`, PR47 registered `momentum`. The unknown-
-    # variant fixture uses a name guaranteed never to be registered;
-    # the Available: list reflects the current registry order.
+    # PR46 registered `sepa`, PR47 `momentum`, PR50 `breakout52w`. The
+    # unknown-variant fixture uses a name guaranteed never to be
+    # registered; the Available: list reflects the current registry
+    # order (alphabetical).
     with pytest.raises(ValueError, match="unknown strategy variant"):
         get_variant("definitely-not-a-real-variant")
-    with pytest.raises(ValueError, match="Available: \\['canon', 'momentum', 'sepa'\\]"):
+    with pytest.raises(
+        ValueError,
+        match="Available: \\['breakout52w', 'canon', 'momentum', 'sepa'\\]",
+    ):
         get_variant("definitely-not-a-real-variant")
 
 

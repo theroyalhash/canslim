@@ -63,6 +63,12 @@ _MOMENTUM_LETTER_TO_ATTR: Final[dict[str, str]] = {
     "MOM": "gate_MOM",
 }
 
+# PR50 (Issue #50) — single new letter from the breakout52w variant.
+# The B-gate replaces canon's N (new high) gate with a 52-week
+# close-based breakout + relaxed screen; L (relaxed) is also emitted
+# but uses the existing canon ``gate_L`` field for parity.
+BREAKOUT_LETTERS: Final[tuple[str, ...]] = ("B",)
+
 
 @dataclass(slots=True)
 class ScanCounters:
@@ -123,6 +129,10 @@ class ScanCounters:
     gate_P: int = 0  # noqa: N815
     gate_M_regime: int = 0  # noqa: N815
     gate_MOM: int = 0  # noqa: N815
+    # PR50 (Issue #50) — breakout52w variant adds a single B-gate
+    # (52-week breakout + relaxed screen). Default zero on canon /
+    # SEPA / momentum runs.
+    gate_B: int = 0  # noqa: N815
 
     def record_gate_failure(self, letter: str) -> None:
         """Increment ``gate_<letter>`` if ``letter`` is a registered gate letter.
@@ -138,7 +148,7 @@ class ScanCounters:
         unambiguous in summary tokens — see
         ``_MOMENTUM_LETTER_TO_ATTR``.
         """
-        if letter in GATE_LETTERS or letter in SEPA_LETTERS:
+        if letter in GATE_LETTERS or letter in SEPA_LETTERS or letter in BREAKOUT_LETTERS:
             attr = f"gate_{letter}"
             setattr(self, attr, getattr(self, attr) + 1)
             return
@@ -215,6 +225,8 @@ class ScanCounters:
                 f"{base} momentum=(P={self.gate_P} "
                 f"M_regime={self.gate_M_regime} MOM={self.gate_MOM})"
             )
+        if self.gate_B:
+            base = f"{base} breakout52w=(B={self.gate_B})"
         return base
 
 
@@ -261,6 +273,8 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
         f"total_gate_P={totals.gate_P}",
         f"total_gate_M_regime={totals.gate_M_regime}",
         f"total_gate_MOM={totals.gate_MOM}",
+        # PR50 breakout52w letter total — always appended.
+        f"total_gate_B={totals.gate_B}",
     ]
     head = " ".join(parts)
     gate_pct = " ".join(
@@ -272,6 +286,7 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
 
 
 __all__ = [
+    "BREAKOUT_LETTERS",
     "GATE_LETTERS",
     "MOMENTUM_LETTERS",
     "SEPA_LETTERS",
