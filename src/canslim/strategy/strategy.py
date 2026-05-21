@@ -102,7 +102,10 @@ class ExitOrder:
     symbol: str
     submitted_date: date
     shares_to_sell: int
-    reason: str  # e1.hard_stop | e2.trail | e3.partial | e4.climax | e5.time | e6.regime
+    # Exit-reason codes:
+    # e1.hard_stop | e1b.breakeven_after_1r | e2.trail | e3.partial |
+    # e4.climax | e5.time | e6.regime
+    reason: str
 
 
 # ---------------------------------------------------------------------------
@@ -238,12 +241,13 @@ def plan_addons(  # noqa: PLR0912
 # ---------------------------------------------------------------------------
 
 
-def plan_exits(
+def plan_exits(  # noqa: PLR0912 -- exit cascade is intentionally linear; new branch is variant-gated
     *,
     portfolio: Portfolio,
     bar_date: date,
     bars_by_symbol: dict[str, pl.DataFrame],
     canon: CanonView,
+    enable_breakeven_after_1r: bool = False,
 ) -> list[ExitOrder]:
     """Walk e1..e5 (and e6 set externally by engine) for each open position.
 
@@ -252,6 +256,15 @@ def plan_exits(
     three sessions when M flips off — we surface it here as well if
     `portfolio.regime_open_for_entries=False`, but the engine remains the
     single source of truth for which fraction to close on which day.
+
+    PR50 — ``enable_breakeven_after_1r`` is a variant-gated opt-in
+    (default False). When True (set by engine for the breakout52w
+    variant), an extra cascade step is inserted between e1 and e3:
+    once the position's ``high_water_pct`` has touched +R (R =
+    abs(canon.exits.hard_stop_pct)), any close back below the
+    weighted-average entry price triggers ``e1b.breakeven_after_1r``.
+    With the flag OFF the function is byte-identical to its pre-PR50
+    behaviour — see test_canon_path_exits_byte_identical_when_flag_off.
     """
     out: list[ExitOrder] = []
     for sym, pos in list(portfolio.positions.items()):
@@ -267,6 +280,20 @@ def plan_exits(
         if ret_pct <= canon.exits.hard_stop_pct:
             out.append(_full_exit(sym, bar_date, pos.shares, "e1.hard_stop"))
             continue
+
+        # PR50 e1b breakeven-after-1R — variant-gated opt-in. When the
+        # position has previously touched +R high-water (R = canon hard
+        # stop magnitude, typically 7%) AND the current close is back
+        # at or below the weighted-average entry price, exit at BE.
+        # The check intentionally lives AFTER e1 so a fast retrace
+        # through both -R and BE still records as hard_stop (the more
+        # severe loss); and BEFORE e3 so the BE exit pre-empts a
+        # partial-profit booking that no longer makes sense.
+        if enable_breakeven_after_1r:
+            r_magnitude = abs(canon.exits.hard_stop_pct)
+            if pos.high_water_pct >= r_magnitude and ret_pct <= 0.0:
+                out.append(_full_exit(sym, bar_date, pos.shares, "e1b.breakeven_after_1r"))
+                continue
 
         # e3 partial profit +20% within 15 days (one-shot).
         if (

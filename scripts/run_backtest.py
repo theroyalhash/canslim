@@ -204,6 +204,7 @@ def _run_window(
     ca_fail_sink: CAFailSink | None = None,
     strategy_variant: StrategyVariant | None = None,
     universe_filter: UniverseFilterFn | None = None,
+    enable_breakeven_after_1r: bool = False,
 ) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
     """Run the engine over one window.
 
@@ -226,6 +227,7 @@ def _run_window(
         ca_fail_sink=ca_fail_sink,
         strategy_variant=strategy_variant,
         universe_filter=universe_filter,
+        enable_breakeven_after_1r=enable_breakeven_after_1r,
     )
     portfolio, equity_curve, audit = run_engine(cfg)
     metrics = compute_metrics(
@@ -502,6 +504,16 @@ def main(argv: list[str] | None = None) -> int:
     # the pre-PR44 default path.
     variant = get_variant(args.strategy_variant)
 
+    # Issue #50 — resolve the variant-gated BE-after-1R exit flag.
+    # Only the breakout52w variant reads it from its config; every
+    # other variant keeps the canon-default OFF, preserving byte-
+    # identity with pre-PR50 main.
+    enable_be_after_1r = False
+    if args.strategy_variant == "breakout52w":
+        from canslim.strategy.variants.breakout52w import BreakoutParams
+
+        enable_be_after_1r = BreakoutParams.from_yaml().exit_.enable_breakeven_after_1r
+
     # Issue #44 Gap 2 — build the runtime universe filter from the
     # optional YAML. Absent flag = no filter = pre-PR44 behaviour.
     universe_filter: UniverseFilterFn | None = None
@@ -546,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
                 ca_fail_sink=probe_sink,
                 strategy_variant=variant,
                 universe_filter=universe_filter,
+                enable_breakeven_after_1r=enable_be_after_1r,
             )
 
         oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
@@ -560,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
             ca_fail_sink=probe_sink,
             strategy_variant=variant,
             universe_filter=universe_filter,
+            enable_breakeven_after_1r=enable_be_after_1r,
         )
 
         holdout_metrics: BacktestMetrics | None = None

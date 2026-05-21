@@ -15,11 +15,13 @@ construction is zero-cost.
 from __future__ import annotations
 
 from canslim.strategy.variants.base import StrategyVariant
+from canslim.strategy.variants.breakout52w import Breakout52wStrategy
 from canslim.strategy.variants.canon import CanonStrategy
 from canslim.strategy.variants.momentum import MomentumStrategy
 from canslim.strategy.variants.sepa import SepaStrategy
 
 _REGISTRY: dict[str, type[StrategyVariant]] = {
+    "breakout52w": Breakout52wStrategy,
     "canon": CanonStrategy,
     "momentum": MomentumStrategy,
     "sepa": SepaStrategy,
@@ -44,6 +46,7 @@ def get_variant(name: str) -> StrategyVariant:
 
 
 __all__ = [
+    "Breakout52wStrategy",
     "CanonStrategy",
     "MomentumStrategy",
     "SepaStrategy",

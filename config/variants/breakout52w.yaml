@@ -1,0 +1,37 @@
+# breakout52w strategy-variant parameters (Issue #50, PR50).
+#
+# Loaded by ``BreakoutParams.from_yaml`` via the default path
+# ``config/variants/breakout52w.yaml``. Keys mirror the dataclass
+# fields in ``canslim.strategy.variants.breakout52w`` 1:1; missing
+# keys fall back to the dataclass default (partial overrides OK).
+#
+# Read only by the breakout52w variant — canon / SEPA / momentum
+# code paths ignore this file entirely.
+
+entry:
+  # 52-week new high breakout window + slack for "close-enough" highs.
+  breakout_lookback_days: 252
+  breakout_tolerance_pct: 0.02         # close >= 52w_high * (1 - tol)
+
+  # Volume confirmation on the breakout bar relative to the 50-day
+  # average daily volume.
+  breakout_volume_multiplier: 1.40
+
+  # Relaxed CANSLIM-style screen layered on top of the canon universe
+  # filter (price>=$10, $20M+ dollar volume) which still applies in
+  # ``engine_scan.passes_universe_numeric`` — these are *additional*
+  # variant gates, not a replacement of the universe.
+  rs_rank_252_min: 0.70                # features-cache scale (0..1)
+  rs_entry_threshold_relaxed: 70       # canon-style percentile (0..99) for L-gate
+  price_min_usd: 15.0                  # canon-default 20
+  require_ma50_above_ma200: true
+  require_ma200_slope_positive: false
+  require_spy_above_ma200: true        # M-gate (regime) — kept ON
+
+exit:
+  # NEW: variant-gated breakeven stop after the position has touched
+  # +1R high-water (R = abs(canon.exits.hard_stop_pct) = 0.07).
+  # Canon path (variant=None) keeps the unmodified e1.hard_stop
+  # cascade — see plan_exits docstring for the byte-identity
+  # contract.
+  enable_breakeven_after_1r: true
