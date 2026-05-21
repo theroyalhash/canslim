@@ -21,6 +21,13 @@ class CanonStrategy:
     """
 
     name = "canon"
+    # PR52 — canon uses the literal CANSLIM L-gate threshold (canon.yaml
+    # ``l1_rs_entry_threshold = 85``) and the canonical pattern
+    # pre-filter. Mirror the canon defaults here so engine_scan reads a
+    # single source per variant; the actual canon.yaml value is still
+    # the runtime contract for the canon L-gate itself.
+    l_rs_threshold = 85
+    requires_canonical_pattern = True
 
     def evaluate_entry(
         self,

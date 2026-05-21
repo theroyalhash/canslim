@@ -324,6 +324,12 @@ class SepaStrategy:
     """
 
     name = "sepa"
+    # PR52 — SEPA delegates the N gate to ``evaluate_n`` which requires
+    # a canonical PatternMatch, and its L tail uses the canon L-gate
+    # (rs >= 85). Keep both upstream pre-filters at canon defaults so
+    # behaviour is unchanged vs PR46/PR48.
+    l_rs_threshold = 85
+    requires_canonical_pattern = True
 
     def __init__(self, params: SepaParams | None = None) -> None:
         if params is None:
