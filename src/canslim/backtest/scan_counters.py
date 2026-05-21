@@ -43,6 +43,12 @@ from typing import Final
 # sync with ``canslim.strategy.gates.evaluate_all``.
 GATE_LETTERS: Final[tuple[str, ...]] = ("C", "A", "N", "S", "L", "I")
 
+# PR46 (Issue #46) — letters emitted by the SEPA variant. Kept in a
+# separate tuple so the canonical CANSLIM letter set above is the
+# stable contract for the canon path, and SEPA-specific code can
+# iterate this without polluting the canon audit line.
+SEPA_LETTERS: Final[tuple[str, ...]] = ("T", "R", "Q")
+
 
 @dataclass(slots=True)
 class ScanCounters:
@@ -90,17 +96,26 @@ class ScanCounters:
     gate_S: int = 0  # noqa: N815
     gate_L: int = 0  # noqa: N815
     gate_I: int = 0  # noqa: N815
+    # PR46 (Issue #46) — SEPA variant adds T (Stage-2 trend template),
+    # R (RS-earnings composite), Q (quality composite). All three are
+    # zero on canon runs so the PR31 audit-line gold and PR45 invariance
+    # contracts are preserved.
+    gate_T: int = 0  # noqa: N815
+    gate_R: int = 0  # noqa: N815
+    gate_Q: int = 0  # noqa: N815
 
     def record_gate_failure(self, letter: str) -> None:
-        """Increment ``gate_<letter>`` if ``letter`` is one of C/A/N/S/L/I.
+        """Increment ``gate_<letter>`` if ``letter`` is a registered gate letter.
 
-        Unknown letters are tolerated (no-op) so a future canon addition
-        in ``gates.py`` cannot blow up the audit path.
+        Recognises canon letters (C/A/N/S/L/I, PR31) and SEPA letters
+        (T/R/Q, PR46). Unknown letters are tolerated (no-op) so a
+        future variant adding new letters cannot blow up the audit
+        path before its counter fields are declared.
         """
-        if letter not in GATE_LETTERS:
+        if letter not in GATE_LETTERS and letter not in SEPA_LETTERS:
             return
-        # Dataclass slots forbid arbitrary attrs, but the six gate_* fields
-        # are declared above, so ``setattr`` is safe.
+        # Dataclass slots forbid arbitrary attrs, but every gate_* field
+        # is declared above, so ``setattr`` is safe.
         attr = f"gate_{letter}"
         setattr(self, attr, getattr(self, attr) + 1)
 
@@ -160,8 +175,14 @@ class ScanCounters:
             f"expired={self.expired_armed} "
             f"invalidated={self.invalidated_armed})"
         )
+        # PR45 and PR46 extension tokens are appended only when their
+        # counters are non-zero, so the canon default path produces a
+        # line byte-identical to the post-PR32b format pinned by
+        # tests/test_scan_counters.py::test_audit_line_format_contract.
         if self.universe_filter_rejected > 0:
-            return f"{base} uni_filter={self.universe_filter_rejected}"
+            base = f"{base} uni_filter={self.universe_filter_rejected}"
+        if self.gate_T or self.gate_R or self.gate_Q:
+            base = f"{base} sepa=(T={self.gate_T} R={self.gate_R} Q={self.gate_Q})"
         return base
 
 
@@ -198,6 +219,11 @@ def summary_lines(*, label: str, n_bars: int, totals: ScanCounters) -> tuple[str
         f"fired_armed={totals.fired_armed}",
         f"expired_armed={totals.expired_armed}",
         f"invalidated_armed={totals.invalidated_armed}",
+        # PR46 SEPA-letter totals. Substring-matched by tests, so
+        # appending here is safe regardless of variant.
+        f"total_gate_T={totals.gate_T}",
+        f"total_gate_R={totals.gate_R}",
+        f"total_gate_Q={totals.gate_Q}",
     ]
     head = " ".join(parts)
     gate_pct = " ".join(

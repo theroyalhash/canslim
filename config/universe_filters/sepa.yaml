@@ -1,0 +1,12 @@
+# SEPA runtime PIT universe filter (Issue #46, Hypothesis A).
+#
+# Consumed by ``scripts/run_backtest.py --universe-filter`` and passed
+# to ``canslim.universe.runtime_filter.make_filter``. Keys map 1:1 to
+# the ``make_filter`` kwargs; absent keys mean "no constraint" on that
+# dimension.
+#
+# Pairs with ``config/variants/sepa.yaml`` (the entry-cascade params).
+
+min_market_cap: 2000000000
+max_market_cap: 25000000000
+require_ipo_age_days: 365
