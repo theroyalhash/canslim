@@ -137,9 +137,12 @@ def test_get_variant_canon_returns_canon_strategy() -> None:
 
 
 def test_get_variant_unknown_raises() -> None:
+    # PR46 registered `sepa`, so the unknown-variant fixture switches to a
+    # name that is guaranteed not to exist. The Available: list now
+    # includes every registered variant in deterministic order.
     with pytest.raises(ValueError, match="unknown strategy variant"):
-        get_variant("sepa")
-    with pytest.raises(ValueError, match="Available: \\['canon'\\]"):
+        get_variant("definitely-not-a-real-variant")
+    with pytest.raises(ValueError, match="Available: \\['canon', 'sepa'\\]"):
         get_variant("definitely-not-a-real-variant")
 
 
@@ -668,10 +671,12 @@ def test_cli_strategy_variant_default_is_canon() -> None:
 
 
 def test_cli_strategy_variant_choices_limited_to_registered() -> None:
+    # PR46 registered the ``sepa`` variant so the unknown-name fixture
+    # switches to a name guaranteed not to exist.
     from scripts.run_backtest import _parse_args
 
     with pytest.raises(SystemExit):
-        _parse_args([*_base_cli_args(), "--strategy-variant", "sepa"])
+        _parse_args([*_base_cli_args(), "--strategy-variant", "definitely-not-a-variant"])
 
 
 def test_cli_universe_filter_default_none() -> None:

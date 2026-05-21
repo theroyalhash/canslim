@@ -16,9 +16,11 @@ from __future__ import annotations
 
 from canslim.strategy.variants.base import StrategyVariant
 from canslim.strategy.variants.canon import CanonStrategy
+from canslim.strategy.variants.sepa import SepaStrategy
 
 _REGISTRY: dict[str, type[StrategyVariant]] = {
     "canon": CanonStrategy,
+    "sepa": SepaStrategy,
 }
 
 
@@ -39,4 +41,10 @@ def get_variant(name: str) -> StrategyVariant:
     return _REGISTRY[name]()
 
 
-__all__ = ["CanonStrategy", "StrategyVariant", "get_variant", "list_variants"]
+__all__ = [
+    "CanonStrategy",
+    "SepaStrategy",
+    "StrategyVariant",
+    "get_variant",
+    "list_variants",
+]

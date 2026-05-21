@@ -1,0 +1,32 @@
+# SEPA strategy-variant parameters (Issue #46, Hypothesis A).
+#
+# Loaded by ``SepaParams.from_yaml`` via the default path
+# ``config/variants/sepa.yaml``. Keys mirror the dataclass fields in
+# ``canslim.strategy.variants.sepa`` 1:1; any missing key falls back to
+# the dataclass default (so a partial override file is valid).
+#
+# This file is read by the SEPA variant only — the canon path
+# (``--strategy-variant=canon``, the default) ignores it entirely.
+
+trend_template:
+  ma50_above_ma200: true
+  ma200_slope_50d_min: 0.0
+  pct_above_52w_low_min: 0.25
+  pct_below_52w_high_max: 0.25
+  rs_rank_252_min: 0.70
+  price_floor: 20.0
+  dollar_volume_50d_min: 5000000.0
+
+composite_r:
+  weight_rs: 0.5
+  weight_eps_yoy: 0.3
+  weight_eps_accel: 0.2
+  eps_yoy_normaliser: 0.25
+  threshold: 0.55
+
+composite_q:
+  weight_margin_trend: 0.4
+  weight_sales_yoy: 0.3
+  weight_earnings_consistency: 0.3
+  sales_yoy_normaliser: 0.10
+  threshold: 0.45
