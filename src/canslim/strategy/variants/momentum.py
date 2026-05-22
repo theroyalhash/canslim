@@ -15,9 +15,32 @@ The cross-sectional p90 threshold is precomputed by
 reads it. Missing parquet -> hard fail with ``mom.no_threshold``
 reason so the operator can grep for the misconfiguration in audit.
 
+PR56 — three-stage optimization (Issue #56):
+
+* **Stage 1 (regime)** — ``_evaluate_m`` extended via
+  :func:`~canslim.strategy.variants.momentum_regime.evaluate_m_strict`
+  with optional MA50>MA200 / VIX / breadth checks. Default ON.
+* **Stage 2 (ATR trail)** — ``MomentumExitParams`` is read by the
+  engine and passed into :func:`~canslim.strategy.strategy.plan_exits`
+  via the variant-gated ``momentum_exit_params`` kwarg. Default ON.
+* **Stage 3 (sector cap)** — ``MomentumSectorParams`` is read by the
+  engine and passed into :func:`~canslim.strategy.strategy.plan_entries`
+  via the variant-gated ``sector_cap`` kwarg. Default ON with
+  ``max_per_sector_group=2``.
+
+All three stages are knob-controlled (set to ``None``/``False`` to
+revert to the PR55 baseline). canon / SEPA / breakout52w paths see
+``None`` for every PR56 kwarg and are therefore byte-identical.
+
 References:
     * Clenow, A. *Stocks on the Move* (2015), Ch. 7 (12-1 momentum),
       Ch. 8 (regime filter).
+    * Faber, M. T. "A Quantitative Approach to Tactical Asset
+      Allocation", *Journal of Wealth Management* (2007).
+    * Tharp, V. K. *Trade Your Way to Financial Freedom* — ATR
+      trailing stop framework.
+    * O'Neil, W. J. *How to Make Money in Stocks* — MarketSmith
+      sector concentration default (max 2 per industry group).
     * Jegadeesh & Titman, "Returns to Buying Winners and Selling
       Losers", *Journal of Finance* 48 (1993).
 """
@@ -25,7 +48,6 @@ References:
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -34,25 +56,17 @@ from canslim.data.bars import load_bars
 from canslim.strategy.canon_view import CanonView
 from canslim.strategy.gates import EntryContext, GateResult
 from canslim.strategy.market_state import compute_market_state, snapshot_for
+from canslim.strategy.variants.momentum_params import (
+    MomentumExitParams,
+    MomentumParams,
+    MomentumSectorParams,
+)
+from canslim.strategy.variants.momentum_regime import evaluate_m_strict
 
 # SPY proxy lives at the engine-wide ``SPY_SYMBOL`` already, but
 # importing the constant would couple this module to ``engine`` and
 # pull a wider dependency than needed; the literal is fine here.
 _SPY_SYMBOL = "SPY"
-
-
-@dataclass(frozen=True, slots=True)
-class MomentumParams:
-    """Pure-Momentum tuning surface (Issue #47 §1)."""
-
-    # Liquidity floor — matches SEPA's T-template default so the two
-    # variants compete on equivalent universes.
-    dollar_volume_min: float = 5_000_000.0
-    # 12-1 momentum needs ~252 trading days of history.
-    min_history_bars: int = 252
-    # When False, the MOM gate degenerates to "mom_12_1 > 0". Used by
-    # tests to assert the gate fires without the precomputed cache.
-    use_p90_threshold: bool = True
 
 
 class MomentumStrategy:
@@ -115,7 +129,10 @@ class MomentumStrategy:
         if not p_pass:
             return False, results
 
-        # M-block — SPY regime filter.
+        # M-block — SPY regime filter. PR56 wraps the canon-PR47
+        # MA200 check with optional MA50/MA200, VIX, and breadth
+        # filters; when ``regime.m_regime_strict=False`` we fall back
+        # to the PR47 path verbatim.
         m_pass, m_result = self._evaluate_m(cache_dir, ctx.bar_date)
         results.append(m_result)
         if not m_pass:
@@ -185,12 +202,27 @@ class MomentumStrategy:
         cache_dir: Path,
         bar_date: date,
     ) -> tuple[bool, GateResult]:
-        """SPY close >= SMA200(SPY). Missing SPY bars -> regime_unknown."""
+        """M-gate. PR56-strict if enabled; PR47-MA200 fallback otherwise."""
         regime = self._regime_frame(cache_dir)
         if regime is None:
             return False, GateResult(name="M", passed=False, reason="m.no_spy_bars")
         snapshot = snapshot_for(regime, bar_date)  # type: ignore[arg-type]
-        if snapshot is None or snapshot.spy_sma200 is None:
+        if snapshot is None:
+            return False, GateResult(
+                name="M",
+                passed=False,
+                reason="m.regime_unknown",
+            )
+        if self.params.regime.m_regime_strict:
+            # Stage 1 — delegate to the strict producer in momentum_regime.
+            return evaluate_m_strict(
+                snapshot=snapshot,
+                regime_params=self.params.regime,
+                cache_dir=cache_dir,
+                bar_date=bar_date,
+            )
+        # PR47 fallback path — SPY MA200 only.
+        if snapshot.spy_sma200 is None:
             return False, GateResult(
                 name="M",
                 passed=False,
@@ -284,7 +316,9 @@ def default_momentum_strategy() -> MomentumStrategy:
 
 
 __all__ = [
+    "MomentumExitParams",
     "MomentumParams",
+    "MomentumSectorParams",
     "MomentumStrategy",
     "default_momentum_strategy",
 ]

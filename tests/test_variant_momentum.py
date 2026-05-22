@@ -56,6 +56,27 @@ from canslim.strategy.variants import (  # noqa: E402
     list_variants,
 )
 from canslim.strategy.variants.momentum import MomentumParams  # noqa: E402
+from canslim.strategy.variants.momentum_regime import (  # noqa: E402
+    MomentumRegimeParams,
+)
+
+
+def _pr47_baseline_params() -> MomentumParams:
+    """PR47 baseline — strict regime disabled, PR47 reasons preserved.
+
+    PR56 (Issue #56) ships strict regime ON by default. These PR47
+    tests pin the *original* M-gate semantics (single MA200 check,
+    reasons ``m.regime_on`` / ``m.regime_off``) so they keep using
+    the explicit opt-out via ``MomentumRegimeParams(m_regime_strict=False)``.
+    Stage-1 strict-regime behaviour has its own dedicated tests in
+    ``test_pr56_momentum_optimization.py``.
+    """
+    return MomentumParams(regime=MomentumRegimeParams(m_regime_strict=False))
+
+
+def _pr47_baseline_strategy() -> MomentumStrategy:
+    return MomentumStrategy(_pr47_baseline_params())
+
 
 # ---------------------------------------------------------------------------
 # Fixtures + helpers
@@ -262,7 +283,7 @@ def test_get_variant_momentum_returns_instance() -> None:
 def test_p_fails_no_features(tmp_path: Path, canon: CanonView) -> None:
     """Case 3 — missing features parquet -> p.no_features."""
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     assert results[0].name == "P"
     assert results[0].reason == "p.no_features"
@@ -272,7 +293,7 @@ def test_p_fails_no_uptrend(tmp_path: Path, canon: CanonView) -> None:
     """Case 4 — ma200_slope_50d <= 0 -> p.no_uptrend."""
     _write_features(tmp_path, "AAA", BAR_DATE, ma200_slope_50d=0.0)
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     assert results[0].reason == "p.no_uptrend"
 
@@ -281,7 +302,7 @@ def test_p_fails_illiquid(tmp_path: Path, canon: CanonView) -> None:
     """Case 5 — dollar_volume_50d below threshold -> p.illiquid."""
     _write_features(tmp_path, "AAA", BAR_DATE, dollar_volume_50d=1_000_000.0)
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     assert results[0].reason == "p.illiquid"
 
@@ -290,7 +311,7 @@ def test_p_fails_history_short(tmp_path: Path, canon: CanonView) -> None:
     """Case 6 — bars.height < min_history_bars -> p.history_short."""
     _write_features(tmp_path, "AAA", BAR_DATE)
     ctx = _ctx(tmp_path, bar_count=100)  # < 252
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     assert results[0].reason == "p.history_short"
 
@@ -300,7 +321,7 @@ def test_p_passes_all_conditions(tmp_path: Path, canon: CanonView) -> None:
     _write_features(tmp_path, "AAA", BAR_DATE)
     # No SPY bars yet -> M will fail, but at least the P slot must be ok.
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False  # M fails, but P passed
     assert results[0].name == "P"
     assert results[0].passed is True
@@ -313,7 +334,10 @@ def test_p_passes_all_conditions(tmp_path: Path, canon: CanonView) -> None:
 
 
 def test_m_regime_on_when_spy_above_ma200(tmp_path: Path, canon: CanonView) -> None:
-    """Case 8 — SPY > MA200 -> m.regime_on (cascade continues to MOM)."""
+    """Case 8 — SPY > MA200 -> m.regime_on (cascade continues to MOM).
+
+    PR47 baseline; strict regime opted out via ``m_regime_strict=False``.
+    """
     _write_features(tmp_path, "AAA", BAR_DATE)
     # 220 bars of $400 close gives MA200 = 400; close == 400 -> above_sma200
     # since `>=` is the canon m-gate semantic. Flip last bar to 410 to
@@ -322,7 +346,7 @@ def test_m_regime_on_when_spy_above_ma200(tmp_path: Path, canon: CanonView) -> N
     _write_spy_bars(tmp_path, end=BAR_DATE, n=220, closes=closes)
     _write_p90_file(tmp_path, [(BAR_DATE, 1.0)])  # MOM will fail next
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False  # MOM below p90=1.0
     m_results = [r for r in results if r.name == "M"]
     assert len(m_results) == 1
@@ -337,7 +361,7 @@ def test_m_regime_off_when_spy_below_ma200(tmp_path: Path, canon: CanonView) -> 
     closes = [400.0] * 219 + [350.0]
     _write_spy_bars(tmp_path, end=BAR_DATE, n=220, closes=closes)
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     m_result = next(r for r in results if r.name == "M")
     assert m_result.reason == "m.regime_off"
@@ -350,7 +374,7 @@ def test_m_uses_pit_spy_data(tmp_path: Path, canon: CanonView) -> None:
     earlier_end = BAR_DATE - timedelta(days=400)
     _write_spy_bars(tmp_path, end=earlier_end, n=220)
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     m_result = next(r for r in results if r.name == "M")
     assert m_result.reason == "m.regime_unknown"
@@ -360,7 +384,7 @@ def test_m_no_spy_bars_returns_no_spy_bars(tmp_path: Path, canon: CanonView) -> 
     """Bonus — entirely missing SPY parquet -> m.no_spy_bars."""
     _write_features(tmp_path, "AAA", BAR_DATE)
     ctx = _ctx(tmp_path)
-    passed, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert passed is False
     m_result = next(r for r in results if r.name == "M")
     assert m_result.reason == "m.no_spy_bars"
@@ -381,7 +405,7 @@ def test_mom_passes_when_above_p90(tmp_path: Path, canon: CanonView) -> None:
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=0.50)
     _spy_bull_regime(tmp_path)
     _write_p90_file(tmp_path, [(BAR_DATE, 0.30)])
-    passed, results = MomentumStrategy().evaluate_entry(_ctx(tmp_path), canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(_ctx(tmp_path), canon)
     assert passed is True
     mom_result = next(r for r in results if r.name == "MOM")
     assert mom_result.reason == "mom.pass"
@@ -393,7 +417,7 @@ def test_mom_fails_when_below_p90(tmp_path: Path, canon: CanonView) -> None:
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=0.05)
     _spy_bull_regime(tmp_path)
     _write_p90_file(tmp_path, [(BAR_DATE, 0.30)])
-    passed, results = MomentumStrategy().evaluate_entry(_ctx(tmp_path), canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(_ctx(tmp_path), canon)
     assert passed is False
     mom_result = next(r for r in results if r.name == "MOM")
     assert mom_result.reason == "mom.below_p90"
@@ -405,7 +429,7 @@ def test_mom_no_threshold_when_parquet_missing(tmp_path: Path, canon: CanonView)
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=0.40)
     _spy_bull_regime(tmp_path)
     # Note: NO _write_p90_file
-    passed, results = MomentumStrategy().evaluate_entry(_ctx(tmp_path), canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(_ctx(tmp_path), canon)
     assert passed is False
     mom_result = next(r for r in results if r.name == "MOM")
     assert mom_result.reason == "mom.no_threshold"
@@ -416,7 +440,12 @@ def test_mom_uses_zero_threshold_when_p90_disabled(tmp_path: Path, canon: CanonV
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=0.10)
     _spy_bull_regime(tmp_path)
     # NO p90 parquet, but params disable the threshold.
-    strat = MomentumStrategy(MomentumParams(use_p90_threshold=False))
+    strat = MomentumStrategy(
+        MomentumParams(
+            use_p90_threshold=False,
+            regime=MomentumRegimeParams(m_regime_strict=False),
+        )
+    )
     passed, results = strat.evaluate_entry(_ctx(tmp_path), canon)
     assert passed is True
     mom_result = next(r for r in results if r.name == "MOM")
@@ -427,7 +456,12 @@ def test_mom_zero_threshold_rejects_non_positive(tmp_path: Path, canon: CanonVie
     """Bonus — zero-threshold mode still rejects mom <= 0."""
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=-0.05)
     _spy_bull_regime(tmp_path)
-    strat = MomentumStrategy(MomentumParams(use_p90_threshold=False))
+    strat = MomentumStrategy(
+        MomentumParams(
+            use_p90_threshold=False,
+            regime=MomentumRegimeParams(m_regime_strict=False),
+        )
+    )
     passed, results = strat.evaluate_entry(_ctx(tmp_path), canon)
     assert passed is False
     mom_result = next(r for r in results if r.name == "MOM")
@@ -443,7 +477,7 @@ def test_momentum_short_circuits_on_p_fail(tmp_path: Path, canon: CanonView) -> 
     """Case 15 — P fail stops before M/MOM appear in the results list."""
     # No features -> P fails immediately.
     ctx = _ctx(tmp_path)
-    _, results = MomentumStrategy().evaluate_entry(ctx, canon)
+    _, results = _pr47_baseline_strategy().evaluate_entry(ctx, canon)
     assert [r.name for r in results] == ["P"]
 
 
@@ -451,7 +485,7 @@ def test_momentum_short_circuits_on_m_fail(tmp_path: Path, canon: CanonView) -> 
     """Case 16 — M fail leaves no MOM result."""
     _write_features(tmp_path, "AAA", BAR_DATE)
     # No SPY parquet -> M fails with m.no_spy_bars.
-    _, results = MomentumStrategy().evaluate_entry(_ctx(tmp_path), canon)
+    _, results = _pr47_baseline_strategy().evaluate_entry(_ctx(tmp_path), canon)
     assert [r.name for r in results] == ["P", "M"]
 
 
@@ -460,7 +494,7 @@ def test_momentum_full_pass_returns_3_results(tmp_path: Path, canon: CanonView) 
     _write_features(tmp_path, "AAA", BAR_DATE, mom_12_1=0.50)
     _spy_bull_regime(tmp_path)
     _write_p90_file(tmp_path, [(BAR_DATE, 0.20)])
-    passed, results = MomentumStrategy().evaluate_entry(_ctx(tmp_path), canon)
+    passed, results = _pr47_baseline_strategy().evaluate_entry(_ctx(tmp_path), canon)
     assert passed is True
     assert [r.name for r in results] == ["P", "M", "MOM"]
     assert all(r.passed for r in results)
