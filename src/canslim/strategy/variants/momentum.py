@@ -59,17 +59,30 @@ class MomentumStrategy:
     """Pluggable variant implementing the P -> M -> MOM cascade."""
 
     name = "momentum"
-    # PR52 — Momentum's evaluate_entry does not consult
+    # PR54 — opt-in into the relaxed upstream filters that PR52
+    # introduced. The PR52 class comment flagged Momentum as a
+    # deferred candidate ("momentum unconstrained universe") with
+    # the rationale that its ``evaluate_entry`` consults neither
     # ``ctx.pattern`` (the P / M / MOM cascade is regime + features
-    # only) nor ``ctx.rs_table`` (it reads ``rs_rank_252`` from the
-    # features cache instead). Despite that, we keep the upstream
-    # pre-filters at canon defaults (rs >= 85, canonical pattern
-    # required) so this PR is purely a bug-fix scoped to breakout52w
-    # — changing Momentum's upstream surface would invalidate the
-    # PR47 acceptance run and is intentionally deferred to a separate
-    # issue ("momentum unconstrained universe").
-    l_rs_threshold = 85
-    requires_canonical_pattern = True
+    # only) nor ``ctx.rs_table`` (the ranking gate works on
+    # ``mom_12_1`` from the features cache, not on the canon IBD
+    # RS percentile). This PR completes that deferred work.
+    #
+    # * ``l_rs_threshold = 70`` matches breakout52w so the upcoming
+    #   acceptance run is apples-to-apples. Momentum's own ranking
+    #   gate is ``mom_12_1 >= p90`` (a separate, stricter percentile
+    #   on a different metric); the canon-scale upstream knob is
+    #   effectively a liquidity / quality floor below which we do
+    #   not even bother computing momentum.
+    # * ``requires_canonical_pattern = False`` reflects the real
+    #   design — Momentum's entry signal IS the
+    #   regime + ranking cascade, not a cup/handle/VCP shape.
+    #
+    # Was: 85 / True (PR47 + PR52). PR47 acceptance metrics ran on
+    # the bug'nut infra where neither knob mattered; the PR54
+    # acceptance run will give Momentum its first honest read.
+    l_rs_threshold = 70
+    requires_canonical_pattern = False
 
     def __init__(self, params: MomentumParams | None = None) -> None:
         self.params = params if params is not None else MomentumParams()
