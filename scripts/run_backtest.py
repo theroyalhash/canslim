@@ -31,6 +31,11 @@ import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from canslim.strategy.variants.momentum import MomentumExitParams
+    from canslim.strategy.variants.momentum_sector import SectorCapConfig
 
 # Make `scripts._bootstrap` importable when invoked as `python -m scripts.run_backtest`.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -205,6 +210,8 @@ def _run_window(
     strategy_variant: StrategyVariant | None = None,
     universe_filter: UniverseFilterFn | None = None,
     enable_breakeven_after_1r: bool = False,
+    momentum_exit_params: "MomentumExitParams | None" = None,
+    momentum_sector_cap: "SectorCapConfig | None" = None,
 ) -> tuple[BacktestMetrics, list[tuple[date, float]], list[str], object]:
     """Run the engine over one window.
 
@@ -228,6 +235,8 @@ def _run_window(
         strategy_variant=strategy_variant,
         universe_filter=universe_filter,
         enable_breakeven_after_1r=enable_breakeven_after_1r,
+        momentum_exit_params=momentum_exit_params,
+        momentum_sector_cap=momentum_sector_cap,
     )
     portfolio, equity_curve, audit = run_engine(cfg)
     metrics = compute_metrics(
@@ -514,6 +523,35 @@ def main(argv: list[str] | None = None) -> int:
 
         enable_be_after_1r = BreakoutParams.from_yaml().exit_.enable_breakeven_after_1r
 
+    # Issue #56 — resolve PR56 variant-gated knobs (ATR exit + sector
+    # cap) for the momentum variant only. Every other variant sees
+    # ``None`` for both kwargs which preserves canon-default behaviour
+    # bit-for-bit.
+    momentum_exit: "MomentumExitParams | None" = None
+    momentum_sector: "SectorCapConfig | None" = None
+    if args.strategy_variant == "momentum":
+        from canslim.strategy.variants.momentum import MomentumParams
+        from canslim.strategy.variants.momentum_sector import (
+            SectorCapConfig,
+            load_industry_map,
+        )
+
+        mom_params = MomentumParams.from_yaml()
+        momentum_exit = mom_params.exit_
+        if mom_params.sector.max_per_sector_group is not None:
+            industry_map = load_industry_map(args.cache_dir)
+            if industry_map:
+                momentum_sector = SectorCapConfig(
+                    max_per_sector_group=mom_params.sector.max_per_sector_group,
+                    industry_by_symbol=industry_map,
+                )
+            else:
+                print(
+                    "[run_backtest] momentum sector cap requested but "
+                    "universe.parquet is missing industry data; cap disabled.",
+                    file=sys.stderr,
+                )
+
     # Issue #44 Gap 2 — build the runtime universe filter from the
     # optional YAML. Absent flag = no filter = pre-PR44 behaviour.
     universe_filter: UniverseFilterFn | None = None
@@ -559,6 +597,8 @@ def main(argv: list[str] | None = None) -> int:
                 strategy_variant=variant,
                 universe_filter=universe_filter,
                 enable_breakeven_after_1r=enable_be_after_1r,
+                momentum_exit_params=momentum_exit,
+                momentum_sector_cap=momentum_sector,
             )
 
         oos_metrics, oos_curve, oos_audit, oos_portfolio = _run_window(
@@ -574,6 +614,8 @@ def main(argv: list[str] | None = None) -> int:
             strategy_variant=variant,
             universe_filter=universe_filter,
             enable_breakeven_after_1r=enable_be_after_1r,
+            momentum_exit_params=momentum_exit,
+            momentum_sector_cap=momentum_sector,
         )
 
         holdout_metrics: BacktestMetrics | None = None

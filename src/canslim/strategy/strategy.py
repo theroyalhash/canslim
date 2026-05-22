@@ -55,6 +55,15 @@ from canslim.strategy.portfolio import (
     position_size_shares,
 )
 
+# PR56 — variant-gated helpers consumed via optional kwargs. The
+# canon path never touches them (both kwargs default to ``None``).
+from canslim.strategy.variants.momentum import MomentumExitParams
+from canslim.strategy.variants.momentum_exit import momentum_atr_exit_orders
+from canslim.strategy.variants.momentum_sector import (
+    SectorCapConfig,
+    filter_eligible_by_sector_cap,
+)
+
 logger = logging.getLogger(__name__)
 
 # Trading-day windows used by exit and add-on checks.
@@ -120,18 +129,32 @@ def plan_entries(
     bar_date: date,
     equity_usd: float,
     canon: CanonView,
+    sector_cap: SectorCapConfig | None = None,
 ) -> list[EntryOrder]:
     """Plan initial-tranche entries respecting max-positions and blacklist.
 
     Inputs are already filtered through C/A/N/S/L/I + M gates upstream.
     We sort by pivot descending and fill capacity until `max_open_positions`
     is reached. Blacklisted symbols are skipped.
+
+    PR56 — ``sector_cap`` is an optional Stage-3 (Issue #56) filter
+    consumed only by the momentum variant. When ``None`` (the
+    default) the function is byte-identical to its pre-PR56
+    behaviour. When set, candidates whose industry group is already
+    at the configured cap are dropped before the sort / capacity
+    loop.
     """
     if not portfolio.regime_open_for_entries:
         return []
     capacity = canon.sizing.max_open_positions - portfolio.n_open()
     if capacity <= 0:
         return []
+    if sector_cap is not None:
+        eligible, _dropped = filter_eligible_by_sector_cap(
+            eligible=eligible,
+            portfolio=portfolio,
+            config=sector_cap,
+        )
     out: list[EntryOrder] = []
     # Prefer higher-pivot entries deterministically (also makes tests stable).
     for sym, pivot in sorted(eligible, key=lambda t: (-t[1], t[0])):
@@ -241,13 +264,15 @@ def plan_addons(  # noqa: PLR0912
 # ---------------------------------------------------------------------------
 
 
-def plan_exits(  # noqa: PLR0912 -- exit cascade is intentionally linear; new branch is variant-gated
+def plan_exits(  # noqa: PLR0912 -- exit cascade is intentionally linear; new branches are variant-gated
     *,
     portfolio: Portfolio,
     bar_date: date,
     bars_by_symbol: dict[str, pl.DataFrame],
     canon: CanonView,
     enable_breakeven_after_1r: bool = False,
+    momentum_exit_params: MomentumExitParams | None = None,
+    atr_by_symbol: dict[str, float | None] | None = None,
 ) -> list[ExitOrder]:
     """Walk e1..e5 (and e6 set externally by engine) for each open position.
 
@@ -265,7 +290,38 @@ def plan_exits(  # noqa: PLR0912 -- exit cascade is intentionally linear; new br
     weighted-average entry price triggers ``e1b.breakeven_after_1r``.
     With the flag OFF the function is byte-identical to its pre-PR50
     behaviour — see test_canon_path_exits_byte_identical_when_flag_off.
+
+    PR56 — ``momentum_exit_params`` + ``atr_by_symbol`` are variant-
+    gated opt-ins consumed only by the momentum variant. When both
+    are ``None`` (the default) the function is byte-identical to its
+    pre-PR56 behaviour. When set, the entire canon e1..e5 cascade is
+    REPLACED by the ATR trailing stop helper from
+    ``canslim.strategy.variants.momentum_exit`` for the open positions
+    the momentum variant owns. ``enable_breakeven_after_1r`` and
+    ``momentum_exit_params`` are mutually exclusive in practice (a
+    single strategy variant cannot enable both); the runtime ordering
+    here puts the ATR path first so a misconfigured caller still gets
+    deterministic behaviour.
     """
+    # PR56 — momentum-owned ATR trailing exit path. The variant owns
+    # the full per-position cascade, so we short-circuit the canon
+    # e1..e5 hierarchy and return ATR-driven ExitOrders directly.
+    if momentum_exit_params is not None:
+        atr_map = atr_by_symbol if atr_by_symbol is not None else {}
+        atr_decisions = momentum_atr_exit_orders(
+            portfolio=portfolio,
+            bar_date=bar_date,
+            atr_by_symbol=atr_map,
+            exit_mode=momentum_exit_params.exit_mode,
+            atr_trail_multiplier=momentum_exit_params.atr_trail_multiplier,
+            atr_trail_unlock_at_r=momentum_exit_params.atr_trail_unlock_at_r,
+            initial_stop_atr_multiplier=momentum_exit_params.initial_stop_atr_multiplier,
+            hard_stop_pct=momentum_exit_params.hard_stop_pct,
+        )
+        return [
+            _full_exit(pos.symbol, bar_date, pos.shares, reason) for pos, reason in atr_decisions
+        ]
+
     out: list[ExitOrder] = []
     for sym, pos in list(portfolio.positions.items()):
         bars = bars_by_symbol.get(sym)

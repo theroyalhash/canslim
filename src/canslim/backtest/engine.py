@@ -31,6 +31,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 
@@ -78,6 +79,14 @@ from canslim.strategy.strategy import (
 from canslim.strategy.variants import StrategyVariant
 from canslim.universe.runtime_filter import UniverseFilterFn
 
+if TYPE_CHECKING:
+    # PR56 — only referenced by EngineConfig field annotations and
+    # the plan_exits ATR pre-compute branch. Keeping the import
+    # behind TYPE_CHECKING avoids importing the variant module on
+    # every canon run.
+    from canslim.strategy.variants.momentum import MomentumExitParams
+    from canslim.strategy.variants.momentum_sector import SectorCapConfig
+
 logger = logging.getLogger(__name__)
 
 
@@ -120,6 +129,11 @@ class EngineConfig:
     # False to keep the canon plan_exits cascade byte-identical; the
     # CLI / breakout52w variant flips it on.
     enable_breakeven_after_1r: bool = False
+    # Issue #56 (PR56) — variant-gated exit + sector-cap kwargs for
+    # the momentum variant. All three default to ``None`` so canon /
+    # SEPA / breakout52w runs see no change in behaviour.
+    momentum_exit_params: MomentumExitParams | None = None
+    momentum_sector_cap: SectorCapConfig | None = None
 
 
 @dataclass(slots=True)
@@ -282,7 +296,7 @@ def _build_calendar(spy_state: pl.DataFrame, config: EngineConfig) -> tuple[list
 # ---------------------------------------------------------------------------
 
 
-def _step(
+def _step(  # noqa: PLR0912, PLR0915 -- per-bar orchestrator; PR56 ATR/sector hooks add 2 branches
     *,
     bar_date: date,
     config: EngineConfig,
@@ -336,7 +350,21 @@ def _step(
         counters=bar_counters,
     )
 
-    # F. Plan exits first.
+    # F. Plan exits first. PR56 — when ``momentum_exit_params`` is
+    # set, pre-compute ATR(14) per open position from the features
+    # cache so plan_exits can drive the ATR trailing cascade.
+    atr_by_symbol: dict[str, float | None] | None = None
+    if config.momentum_exit_params is not None:
+        from canslim.backtest.features_cache import features_as_of
+
+        atr_by_symbol = {}
+        for sym in state.portfolio.positions:
+            feat = features_as_of(config.cache_dir, sym, bar_date=bar_date)
+            if feat is None:
+                atr_by_symbol[sym] = None
+                continue
+            atr_val = feat.get("atr_14")
+            atr_by_symbol[sym] = None if atr_val is None else float(atr_val)
     exits = plan_exits(
         portfolio=state.portfolio,
         bar_date=bar_date,
@@ -347,6 +375,8 @@ def _step(
         },
         canon=config.canon,
         enable_breakeven_after_1r=config.enable_breakeven_after_1r,
+        momentum_exit_params=config.momentum_exit_params,
+        atr_by_symbol=atr_by_symbol,
     )
     state.pending_exits.extend(exits)
 
@@ -442,6 +472,7 @@ def _step(
             bar_date=bar_date,
             equity_usd=state.portfolio.equity(),
             canon=config.canon,
+            sector_cap=config.momentum_sector_cap,
         )
         capacity = config.canon.sizing.max_open_positions - state.portfolio.n_open()
         merged = dedup_and_cap_entries(

@@ -1,0 +1,40 @@
+# Pure Momentum strategy-variant parameters (Issue #47, extended in #56).
+#
+# Loaded by ``MomentumParams.from_yaml`` via the default path
+# ``config/variants/momentum.yaml``. Missing keys fall back to the
+# dataclass defaults (partial overrides OK). Read only by the
+# momentum variant — canon / SEPA / breakout52w paths ignore this
+# file entirely (their YAMLs live in the same directory).
+
+dollar_volume_min: 5000000.0
+min_history_bars: 252
+use_p90_threshold: true
+
+# Stage 1 — strict M_regime filter (Issue #56)
+# Default ON. To revert to the PR47/PR55 single-MA200 path, set
+# ``m_regime_strict: false`` here; the M-gate then degenerates to
+# "SPY close >= SMA200".
+regime:
+  m_regime_strict: true
+  spy_above_ma200: true
+  spy_ma50_above_ma200: true
+  vix_max: 25.0              # set to ~null~ to disable VIX check (e.g. if VIX bars are not sync'd)
+  breadth_min: null          # reserved — set when a breadth feature ships
+  behavior_when_off: no_new_entries
+
+# Stage 2 — ATR trailing exit (Issue #56)
+# Default ON (replaces PR50 BE-after-1R for the momentum variant
+# only — other variants still go through plan_exits' canon path).
+exit:
+  exit_mode: atr_trail
+  atr_trail_multiplier: 2.5
+  atr_trail_unlock_at_r: 1.0
+  initial_stop_atr_multiplier: 2.0
+  hard_stop_pct: 0.15
+
+# Stage 3 — Sector concentration cap (Issue #56)
+# GICS Industry Group mapping comes from ``universe.parquet``
+# (industry column). Default cap of 2 matches O'Neil MarketSmith
+# (How to Make Money in Stocks, 4th ed., Ch. 17).
+sector:
+  max_per_sector_group: 2
