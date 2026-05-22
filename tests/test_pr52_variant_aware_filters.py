@@ -70,11 +70,17 @@ def test_sepa_variant_keeps_canon_defaults() -> None:
     assert v.requires_canonical_pattern is True
 
 
-def test_momentum_variant_keeps_canon_defaults() -> None:
-    """Momentum opt-in change is deliberately deferred — see class comment."""
+def test_momentum_variant_opted_into_relaxed_upstream_filters() -> None:
+    """Momentum opt-in landed in PR54.
+
+    Was 85 / True under PR47+PR52 (conservative deferral). PR54
+    matches breakout52w on ``l_rs_threshold = 70`` and switches
+    ``requires_canonical_pattern = False`` since Momentum's entry
+    signal is the P / M / MOM cascade — not a canonical pattern.
+    """
     v = MomentumStrategy()
-    assert v.l_rs_threshold == 85
-    assert v.requires_canonical_pattern is True
+    assert v.l_rs_threshold == 70
+    assert v.requires_canonical_pattern is False
 
 
 def test_breakout52w_relaxes_both_upstream_filters() -> None:
